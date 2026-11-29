@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 import pytest
 
 from lintarr.checks.arr_clients import NO_ARR_SENDS_HERE
+from lintarr.clients.base import ArrDependency
 from lintarr.clients.qbittorrent import BACKEND, orphan_inevitability
 from lintarr.clients.qbittorrent.orphan_inevitability import (
     INVARIANT_ID,
@@ -345,7 +346,12 @@ def test_failed_arr_does_not_hide_a_fail():
 def test_backend_registers_the_check_after_queue_liveness():
     assert BACKEND.checks[-1] is orphan_inevitability.check
     assert len(BACKEND.checks) == 2
-    assert BACKEND.arr_dependent == {INVARIANT_ID: PREMISE_NOTHING_RECLAIMS}
+    assert BACKEND.arr_dependent == {
+        INVARIANT_ID: ArrDependency(
+            PREMISE_NOTHING_RECLAIMS,
+            "an arr could not be read, so its downloads could not be checked",
+        )
+    }
 
 
 def test_module_exposes_the_names():
@@ -437,8 +443,80 @@ def test_stop_with_an_unreadable_global_ratio_beside_a_category_ratio_skips():
     assert finding.premises == (Premise(PREMISE_NOTHING_RECLAIMS, None),)
 
 
+# --- the global inactive limit covers a category's own one (lintarr#59) -------
+
+
+def test_stop_with_a_category_inactive_limit_the_global_covers_passes():
+    """The false FAIL lintarr#59 reported: the arr does check the global inactive limit."""
+    qbt = _qbt(
+        {"tv": {"inactive_seeding_time_limit": 60}},
+        max_ratio_act=0,
+        max_inactive_seeding_time_enabled=True,
+        max_inactive_seeding_time=30,
+    )
+    finding = check(qbt, (_arr(remove_completed=True),))
+    assert finding.outcome is Outcome.PASS
+    assert finding.detail == (
+        "sonarr[tv]: qBittorrent stops at the limit and the arr removes completed downloads"
+    )
+
+
+def test_stop_with_a_category_inactive_limit_the_global_does_not_cover_fails():
+    """The twin, and the FAIL this check still owes: armed above the category's value."""
+    qbt = _qbt(
+        {"tv": {"inactive_seeding_time_limit": 60}},
+        max_ratio_act=0,
+        max_inactive_seeding_time_enabled=True,
+        max_inactive_seeding_time=1440,
+    )
+    finding = check(qbt, (_arr(remove_completed=True),))
+    assert finding.outcome is Outcome.FAIL
+    assert finding.conflict == NOTHING_RECLAIMS
+    assert finding.premises == _NOTHING
+
+
+def test_stop_with_an_unreadable_global_inactive_value_skips():
+    qbt = _qbt(
+        {"tv": {"inactive_seeding_time_limit": 60}},
+        max_ratio_act=0,
+        max_inactive_seeding_time_enabled=True,
+        max_inactive_seeding_time=Unknown("insufficient-permission", "max_inactive_seeding_time"),
+    )
+    finding = check(qbt, (_arr(remove_completed=True),))
+    assert finding.outcome is Outcome.SKIP
+    assert finding.premises == (Premise(PREMISE_NOTHING_RECLAIMS, None),)
+
+
 def test_default_action_minus_one_is_named_in_the_detail():
     finding = check(_qbt(max_ratio_act=-1), (_arr(remove_completed=True),))
     assert finding.detail == (
         "sonarr[tv] (category tv): a limit can fire; action is Default, which removes nothing"
+    )
+
+
+# --- #63: a PASS detail must not claim a limit fires when none can ------------
+
+
+def test_stop_with_arr_removal_and_no_limit_at_all_says_seeding_is_unlimited():
+    """Remove Completed is on, but nothing can ever stop a torrent.
+
+    The old line said "qBittorrent stops at the limit and the arr removes
+    completed downloads", which reads as a limit firing. Nothing fires here.
+    """
+    qbt = _qbt(max_ratio_act=0, **GLOBALS_OFF)
+    finding = check(qbt, (_arr(remove_completed=True),))
+    assert finding.outcome is Outcome.PASS
+    assert finding.detail == "sonarr[tv]: no limit can fire; seeding is unlimited"
+
+
+def test_stop_with_arr_removal_keeps_the_stop_line_when_a_limit_does_fire():
+    """The twin, so the two reasons stay mapped to their own lines.
+
+    The homelab's global ratio and seeding time are on, so a limit fires and
+    the arr recognises it.
+    """
+    finding = check(_qbt(max_ratio_act=0), (_arr(remove_completed=True),))
+    assert finding.outcome is Outcome.PASS
+    assert finding.detail == (
+        "sonarr[tv]: qBittorrent stops at the limit and the arr removes completed downloads"
     )

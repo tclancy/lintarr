@@ -44,6 +44,15 @@ cycle.
   line is looked up in the producing backend's table only (the kind in its
   `<kind>[<name>]` label), so reusing another backend's invariant id or
   conflict name cannot pick up that backend's text.
+- `arr_dependent`: which of this backend's invariant ids need arr data, and what
+  their SKIP says when an arr could not be read. It may be empty. The value is
+  an `ArrDependency(premise, detail)`: `run` turns that check's PASS or N/A into
+  a SKIP carrying `premise`, and prints `detail`. Write the sentence your own
+  check needs — `hardlink-futility` could not check *imports*,
+  `orphan-inevitability` could not check *downloads* — because nothing else
+  knows what your check reads the arr for. The ids must not appear in
+  `lintarr.checks.SHARED_ARR_DEPENDENT` either: a shared check already owns
+  those, and `run` refuses the pair rather than pick one.
 
 ## Credential rules
 
@@ -77,6 +86,12 @@ guess. qBittorrent is the worked example (`clients/qbittorrent/save_paths.py`):
 is on), and `save_path` otherwise; an empty `savePath` is `<save_path>/<name>`
 and a relative one is joined to `save_path`; any input it needs that was not
 read makes the whole mapping `Unknown`.
+
+Your own fields may share a name with a neutral one. Nothing reconciles them
+and nothing has to: the JSON payload nests the neutral facts under `common`,
+and `dump-facts` human mode prints them under the matching `common.` prefix, so
+a `specific` field called `save_paths` renders beside `common.save_paths`
+rather than in place of it (#66).
 
 Shared checks live in `lintarr/checks/` (`SHARED_CHECKS`, none yet). They read
 only neutral facts and run on every backend.

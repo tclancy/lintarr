@@ -85,9 +85,9 @@ Measured live on homelab, 2026-11-19:
 | Fact | Source | Homelab |
 |---|---|---|
 | Arr "Remove Completed" | arr `GET /api/v3/downloadclient` → top-level `removeCompletedDownloads` | `false` (both) |
-| Global action | qBittorrent prefs `max_ratio_act` (0 Stop, 1 Remove, 2 EnableSuperSeeding, 3 RemoveWithContent; `-1` Default is observable) | `3` |
+| Global action | qBittorrent prefs `max_ratio_act` (0 Stop, 1 Remove, 2 EnableSuperSeeding, 3 RemoveWithContent; `-1` Default is **not** observable here — measured 2026-11-21, a written `-1` reads back as `0`, so the check's `-1` arm is defensive only) | `3` |
 | Category action | `GET /api/v2/torrents/categories` → `share_limit_action` (string) | `"Default"` (both) |
-| Global limits | `max_ratio_enabled`/`max_ratio`, `max_seeding_time_enabled`/`max_seeding_time`, `max_inactive_seeding_time_enabled` | on: 1.5 / 20160 min / off |
+| Global limits | `max_ratio_enabled`/`max_ratio`, `max_seeding_time_enabled`/`max_seeding_time`, `max_inactive_seeding_time_enabled`/`max_inactive_seeding_time` | on: 1.5 / 20160 min / off |
 | Category limits | categories → `ratio_limit`, `seeding_time_limit`, `inactive_seeding_time_limit` | `-2` (inherit) |
 | Indexer seed criteria | existing `IndexerFacts` | all unset (defer) |
 
@@ -96,7 +96,14 @@ Homelab: Remove Completed is off, but the action is RemoveWithContent, so path
 
 ## How the arr removes a download (verified)
 
-Read from Sonarr `v5-develop` on 2026-11-19. Radarr shares the code shape.
+Read from Sonarr `v4.0.20.3014` — the build homelab runs, and Sonarr's latest
+stable release. Radarr `v6.4.4.10685` and Sonarr `v5.0.0.2997` carry the four
+members below byte-identical, so this section is one version's reading and
+needs no second citation. (This section said `v5-develop` as first written,
+while the implementation cited v4 for the season pack; lintarr#64 settled it on
+the one version the check runs against. The only reading that *does* differ by
+version is the season pack, below.) Quoted in full in
+[`docs/measurements/2026-11-21-sonarr-removal-rule-versions.md`](../../measurements/2026-11-21-sonarr-removal-rule-versions.md).
 
 - `QBittorrent.GetItems`: `CanBeRemoved = RemoveCompletedDownloads && state is pausedUP or stoppedUP && HasReachedSeedLimit(torrent, prefs)`.
 - `HasReachedSeedLimit` and its seeding-time and inactive siblings read the
@@ -114,7 +121,11 @@ Read from Sonarr `v5-develop` on 2026-11-19. Radarr shares the code shape.
   re-labels the torrent, so the arr can no longer see it or remove it. From then
   on, qBittorrent applies the *imported* category's action and limits.
 - Indexer seed criteria become the torrent's own limits when the arr adds it.
-  For season packs, `seasonPackSeedTime` sets the seeding-time limit.
+  For season packs on v4, `seasonPackSeedTime` sets the seeding-time limit and
+  there is no fallback to `seedTime`; the ratio is always `seedRatio`. On
+  Sonarr `v5.0.0.2997` both of those sit behind a `SeasonPackSeedGoal` toggle
+  that defaults to off, and a new `SeasonPackSeedRatio` joins them — see
+  "Known limits".
 
 ## The check
 
@@ -169,15 +180,16 @@ in `save_paths`, `""` for blank). That rule is moved to a public helper in
    This reuses `queue-liveness`'s helpers by import.
 4. **`can_fire_unrecognised`:** like `can_fire`, but it counts only arms the arr
    does **not** recognise. An indexer goal or an inherited global is
-   recognised. An arm reached through the category's own `ratio_limit` or
-   `seeding_time_limit` (including the season-pack arm) is **unrecognised**
-   unless the same-arm global is reachable and its value is at or below the
-   category's value; then it is recognised. An unreadable global flag or value
-   makes that arm's recognition unknown, which makes `can_fire_unrecognised`
-   unknown unless another arm settles it (`can_fire` is unaffected: the arm
-   fires either way). An arm reached through the category's own
-   `inactive_seeding_time_limit` is always unrecognised (see Known limits).
-   Concretely: some enabled torrent indexer has an arm reached through a
+   recognised. An arm reached through the category's own `ratio_limit`,
+   `seeding_time_limit` or `inactive_seeding_time_limit` (including the
+   season-pack arm) is **unrecognised** unless the same-arm global is reachable
+   and its value is at or below the category's value; then it is recognised.
+   The inactive arm reads `max_inactive_seeding_time` for that, which Sonarr's
+   `HasReachedInactiveSeedingTimeLimit` reads for a `-2` torrent exactly as its
+   siblings read theirs (lintarr#59). An unreadable global flag or value makes
+   that arm's recognition unknown, which makes `can_fire_unrecognised` unknown
+   unless another arm settles it (`can_fire` is unaffected: the arm fires either
+   way). Concretely: some enabled torrent indexer has an arm reached through a
    category's own limit that the global does not cover.
 
 **Aggregation** (one finding per client, built like `hardlink-futility`'s):
@@ -227,13 +239,26 @@ in `save_paths`, `""` for blank). That rule is moved to a public helper in
   Stop path never reclaims there. That isn't modelled.
 - **Stacks relying on Cleanuparr** with a keep-files action FAIL honestly, until
   suppression (P1) exists.
-- **Global inactive value.** The global inactive-seeding-time *value* is not
-  collected, so a category's own inactive limit is always unrecognised, even
-  when the global inactive limit is armed at or below it. That case is a
-  possible false FAIL.
+- **A global inactive limit armed above a category's own.** Closed by
+  lintarr#59 for the covering case: `max_inactive_seeding_time` is now
+  collected, and a global inactive limit at or below a category's own value
+  makes that arm recognised, like the other two. The *remaining* case is a
+  global armed **above** it, which still reads as unrecognised. The arr
+  compares `now - last_activity`, which — unlike a ratio or an accumulated
+  seeding time — keeps growing after qBittorrent stops the torrent, so the
+  global may be reached later and the arr remove it then. Whether a stopped
+  torrent keeps reporting a growing `last_activity` gap is unmeasured, so that
+  narrower case stays a possible false FAIL rather than a guessed PASS.
 - **Arrs without top-level `removeCompletedDownloads`.** An arr too old to
   report it reads Remove Completed as unknown, so a Stop action with a
   reachable limit SKIPs on every strict run.
+- **Sonarr v5's season-pack goal toggle and ratio.** The check implements the
+  v4 season-pack rule, which is what homelab runs. On Sonarr `v5.0.0.2997`
+  `SeasonPackSeedTime` applies only when the per-indexer `SeasonPackSeedGoal`
+  is `UseSeasonPackSeedGoal`, and it defaults to `UseStandardSeedGoal`, so a
+  default v5 season pack uses the ordinary `seedTime`; a `SeasonPackSeedRatio`
+  is a fourth arm nothing reads. Closing either needs `seasonPackSeedGoal` on
+  `IndexerFacts` — a collection change — and a v5 arr to read it from.
 
 ## Model changes
 
@@ -241,20 +266,31 @@ in `save_paths`, `""` for blank). That rule is moved to a public helper in
   - `remove_completed: bool | None`, from the top-level `removeCompletedDownloads`. Absent, null or non-bool reads as `None`, never `bad-response`, so a junk value can't ERROR the whole arr.
   - `imported_category: str`, from the `tvImportedCategory` or `movieImportedCategory` field. Absent, null or empty reads as `""`, and a non-string reads as `""` too. The value is only consulted when non-empty, so the default is harmless.
 - `Backend` gains `arr_dependent: Mapping[str, str]`, mapping invariant id to the premise used for the failed-arr SKIP. It defaults to empty. `lintarr.checks` gains `SHARED_ARR_DEPENDENT` (hardlink-futility's entry). `run._resolve_failed_arr` reads both instead of naming `hardlink_futility`. Its existing hardlink output stays byte-identical.
-- No new qBittorrent prefs.
+- One new qBittorrent pref, added by lintarr#59: `max_inactive_seeding_time`,
+  beside the flag already collected. `appcontroller.cpp` publishes both keys and
+  derives the flag as `(shareLimits.inactiveSeedingTimeLimit >= 0)`, so the flag
+  still answers reachability on its own and the value is read only when the flag
+  is on.
 
 ## Axioms
+
+Conformance-tested rows are pinned nightly by
+`tests/conformance/test_share_limit_actions.py` against the image
+`tests/conformance/image.py` names, and the run they come from is
+`docs/measurements/2026-11-21-qbt-share-limit-actions.md` (lintarr#62).
 
 | Axiom | Status |
 |---|---|
 | `ShareLimitAction` values; `Default` matches no branch | measured from source (existing `_RELEASING_ACTIONS`) |
-| Category `share_limit_action` strings and the `Default` redirect to the global | assumed from qBittorrent 5.x source |
+| Category `share_limit_action` strings | conformance-tested, 2026-11-21: the endpoint reports `Stop`, `Remove`, `EnableSuperSeeding`, `RemoveWithContent` and `Default` verbatim, and `ACTION_BY_NAME` maps exactly the four non-`Default` ones |
+| A category's action overrides the global `max_ratio_act`, and `Default` redirects to it | conformance-tested, 2026-11-21: each of the four actions is measured in a category under two contradicting globals, and the `Default` category takes whichever fate the global names |
 | The arr removes a torrent only when it is stopped and has reached a torrent-level or global limit, never a category limit (a category stop counts only when the same-arm global is at or below it) | read from Sonarr source, 2026-11-19 |
 | A post-import category hides the torrent from the arr | read from Sonarr source, 2026-11-19 |
-| Remove (1) deletes the torrent and keeps its files | qBittorrent semantics; not conformance-tested |
-
-No new conformance test in this slice. Container-testing the share-limit
-actions is the follow-up.
+| Remove (1) deletes the torrent and keeps its files | conformance-tested, 2026-11-21 (globally and per category) |
+| RemoveWithContent (3) deletes the torrent and its files | conformance-tested, 2026-11-21 (per category; globally since 2026-11-13) |
+| Stop (0) leaves the torrent `stoppedUP` with its files | conformance-tested, 2026-11-21 (globally and per category) |
+| EnableSuperSeeding (2) leaves the torrent seeding with its files, so nothing reclaims | conformance-tested, 2026-11-21 (globally and per category): the torrent stays `stalledUP` and `super_seeding` turns on |
+| The global action can itself be `Default` (-1) | **false on 5.2.3** (measured 2026-11-21): a written `-1` reads back as `0`, because qBittorrent coerces the stored global to Stop (`sessionimpl.cpp:554-555`). The check still reads `-1` as an action that reclaims nothing, which is unreachable from this input rather than wrong |
 
 ## Deploy impact
 

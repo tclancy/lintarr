@@ -1,11 +1,353 @@
 # CONTINUATION — lintarr
 
-**Last updated:** 2026-11-19 (UTC)
-**State:** `hardlink-futility` is merged (lintarr#57, main 2f664da) and
-deployed; its first homelab run passed 2026-11-19 19:08 UTC. `IN PROGRESS:` the
-`orphan-inevitability` slice on `claude/orphan-inevitability` (spec and plan
-dated 2026-11-19). Pluggable backends are merged and deployed (lintarr#56,
+**Last updated:** 2026-11-21 (UTC)
+**State:** `orphan-inevitability` is merged (lintarr#58, main 4623438) and
+#70's 3.14.10 test fix is merged (#71, main 6c436c3).
+`hardlink-futility` is merged (lintarr#57) and deployed; its first homelab run
+passed 2026-11-19 19:08 UTC. `IN PROGRESS:` lintarr#62 on
+`claude/62-conformance-test-qbittorrent-share-limit` — container tests for the
+qBittorrent share-limit actions (tests and docs only, nothing in `src/`).
+Pluggable backends are merged and deployed (lintarr#56, homelab#692). P2
+slices 1 and 2 are merged, and the nightly alert is armed.
+**State:** `orphan-inevitability` is merged (lintarr#58, main 4623438).
+`hardlink-futility` is merged (lintarr#57) and deployed; its first homelab run
+passed 2026-11-19 19:08 UTC. The 3.14.10 pre-push red is fixed and merged
+(lintarr#70, PR #71, merge 6c436c3). Pluggable backends are merged and deployed
+(lintarr#56, homelab#692). P2 slices 1 and 2 are merged, and the nightly alert
+is armed. `IN PROGRESS:` lintarr#63 on
+`claude/63-orphan-inevitability-pass-detail-says-a` — a wording-only fix to one
+of `orphan-inevitability`'s PASS details, committed and awaiting review.
+**State:** lintarr#70 is merged (main 6c436c3) and `orphan-inevitability`
+before it (lintarr#58). `hardlink-futility` is merged (lintarr#57) and
+deployed; its first homelab run passed 2026-11-19 19:08 UTC. `IN PROGRESS:`
+lintarr#61 on `claude/61-queue-liveness-action-route-ignores-per` —
+`queue-liveness`'s ACTION route now reads each category's own
+`share_limit_action`. Pluggable backends are merged and deployed (lintarr#56,
 homelab#692). P2 slices 1 and 2 are merged, and the nightly alert is armed.
+**State:** `orphan-inevitability` is merged (lintarr#58, main 4623438) and #70's
+3.14.10 gate fix is merged (lintarr#71, main 6c436c3).
+`hardlink-futility` is merged (lintarr#57) and deployed; its first homelab run
+passed 2026-11-19 19:08 UTC. lintarr#70 is merged (main 6c436c3).
+`IN PROGRESS:` lintarr#67 on `claude/67-run-py-failed-arr-skip-wording-keyed-on`
+— the failed-arr SKIP detail comes from the arr-dependent entry itself, not from
+which table its id was in. #60 and #61 are merged (main e3383d3). Pluggable
+backends are merged and deployed (lintarr#56, homelab#692). P2 slices 1 and 2
+are merged, and the nightly alert is armed.
+
+## #67: each arr-dependent check owns its failed-arr SKIP wording
+
+- **The symptom:** `run._resolve_failed_arr` chose the SKIP detail by asking
+  whether the invariant id was in `checks.SHARED_ARR_DEPENDENT`. Shared ids got
+  `hardlink-futility`'s "...its **imports** could not be checked"; everything
+  else got `orphan-inevitability`'s "...its **downloads** could not be checked".
+  Right by accident while each table holds one entry, and wrong for the second
+  shared arr-dependent check, which would report about imports whatever it
+  checks. Measured on e3383d3 with a second shared check registered: it was
+  declared with a sentence about seeding ratios and reported one about imports
+  (`docs/67-failed-arr-skip-wording.md`, section A).
+- **The fix:** the mapping value is `ArrDependency(premise, detail)` from
+  `clients/base.py`, so each entry carries its own sentence beside its own
+  premise and `run` reads both instead of guessing one. The sentences live at
+  the registration sites — `checks.SHARED_ARR_DEPENDENT` and
+  `BACKEND.arr_dependent` — because that is where the next check will be added.
+- **The clash, separately:** `backend.arr_dependent | SHARED_ARR_DEPENDENT`
+  answered a key collision silently and in the shared table's favour, dropping
+  a backend's own premise and wording from its own finding. `_arr_dependent`
+  now raises `ValueError` naming the ids; `tests/clients/test_registry.py`
+  pins the in-tree tables disjoint. Raising rather than ordering the merge is
+  deliberate: only one of the two checks ran, so there is no right winner.
+- **Byte-identical where it ships:** both shipped checks' CLI output is
+  unchanged, diffed against e3383d3 over the same stub stack (23 lines, no
+  diff). The alert key is built from labels, and a SKIP detail change would
+  re-page a persisting finding.
+- **Mutation round** (five mutants, control between every one, restored in a
+  `finally`): hardcoding the shared detail back, taking the premise from the
+  detail, removing the clash guard, and rewording either shipped sentence are
+  all killed. Receipts and the runner: `docs/67-mutation-round.py`.
+- **Nothing on homelab changes.** There is still one shared arr-dependent
+  check, and no backend reuses its id.
+`IN PROGRESS:` lintarr#64 on
+`claude/64-share-limits-cite-one-sonarr-version-per` — `share_limits` now cites
+one pinned Sonarr version per claim. lintarr#60 is merged (lintarr#73).
+Pluggable backends are merged and deployed (lintarr#56, homelab#692). P2 slices
+1 and 2 are merged, and the nightly alert is armed.
+
+**State:** `IN PROGRESS:` lintarr#68 on
+`claude/68-paths-translate-windows-prefix-case-empt` — `translate`'s three
+parked edges (Windows case, a blank local path, a `/` mapping) are read off
+Sonarr's own `OsPath` and pinned; committed and awaiting review. Everything
+else as above: `hardlink-futility` (lintarr#57) and `orphan-inevitability`
+(lintarr#58) are merged and deployed, lintarr#70 is merged (main 6c436c3),
+pluggable backends are merged and deployed (lintarr#56, homelab#692), and P2
+slices 1 and 2 are merged with the nightly alert armed.
+
+## #68: remote path mapping, at the edges `translate` was guessing
+
+- **The three parked edges** (from the #57 Task 3 review): the remote-path
+  prefix match was case-sensitive, so a Windows qBittorrent reporting
+  `c:\downloads\tv` never matched a mapping for `C:\Downloads\`; a blank
+  `localPath` produced `/tail`, an absolute path that reads as real; and a
+  remote `/` mapping did something nobody had read.
+- **What settled it:** running the arr's own code, not reading it. Sonarr is
+  GPL-3.0, so `docs/68-ospath-probe.sh` fetches `OsPath.cs` at a pinned release
+  tag, compiles it with `docs/68-ospath-probe.cs` (the body of
+  `RemapRemoteToLocal` and nothing else) and prints what the mapping arithmetic
+  does at each edge. `OsPath.cs` is byte-identical on Sonarr `v5.0.0.2997` and
+  Radarr `v6.4.4.10685` and one space different on Sonarr `v4.0.20.3014`, and
+  the probe prints the same lines on all three. Receipts:
+  `docs/measurements/2026-11-21-arr-path-mapping-edges.md`.
+- **#68's own assumption about `/` was wrong, and that is the headline.** A `/`
+  → `/mnt` mapping does **not** turn `/data` into `/mnt/data`. The arr
+  subtracts the mapping's remote path from the client's path; `/` has no
+  components to subtract, so the subtraction hands back a rooted `/`, and a
+  rooted right-hand side wins the join outright. Every path the client reports
+  becomes `/`. lintarr now does the same, and the test says loudly that it is
+  not a bug to tidy. Before, lintarr invented `/mnt/downloads/tv` and FAILED a
+  stack over a path that arr never computes.
+- **The one deliberate divergence:** a blank `localPath` translates to `''`,
+  not the arr's `/tv`. The arr's API refuses a blank `localPath`
+  (`IsValidPath`, `MappedNetworkDriveValidator`, `PathExistsValidator`), so it
+  takes a hand-edited database to reach, and copying the arithmetic would place
+  a file on a mount from a mapping that names no directory. Measured: with the
+  old code that invented path shared a mount with the root folder and
+  `hardlink-futility` **PASSED** a stack it had not read.
+- **Also fixed on the way:** an unrooted or empty `remotePath` now matches
+  nothing (`OsPath.Contains` requires both sides rooted). Without it the
+  root-path branch would fire on an empty `remotePath` and swallow every path.
+- **Not modelled, on purpose:** a `remotePath` of `\\` (a UNC root) makes the
+  arr throw, because the remainder is a Windows path and the local path is
+  POSIX. lintarr returns `/` as for any root mapping; named in `paths.py` and
+  in the measurement.
+- **Walkthrough:** `docs/68-path-mapping-edges.md` — the three scenarios before
+  and after, through the real CLI against a stub stack, plus the probe's output
+  and the suite green. `showboat verify` on it exits 0.
+
+## #64: one pinned Sonarr version per verified claim
+
+- **The symptom:** `share_limits`'s module docstring said the removal rule was
+  read on Sonarr `v5-develop`, while `_season_pack_arm` two hundred lines down
+  said `main` (v4) — and the #58 PR body and spec said `v5-develop` too. Both
+  reads were made on 2026-11-19 and both were probably true, which is exactly
+  why neither told a reader which version the check is right about. Flagged by
+  the PR review bot on #58.
+- **What settled it:** re-read on **release tags**, not branches, the way
+  `docs/measurements/2026-10-05-sonarr-seed-ratio-range.md` already does.
+  `CanBeRemoved`, `HasReachedSeedLimit` and the seeding-time and inactive
+  siblings are **byte-identical** on Sonarr `v4.0.20.3014` (homelab's build and
+  the latest stable release), Sonarr `v5.0.0.2997` and Radarr
+  `v6.4.4.10685`. So that claim needs one citation, and it is v4 — the version
+  the check runs against.
+- **Where v5 really differs, and it is only here:** the season pack. v4 is
+  `fullSeason ? SeasonPackSeedTime : SeedTime` with the ratio always
+  `SeedRatio`. v5 adds a per-indexer `SeasonPackSeedGoal` toggle **and** a
+  `SeasonPackSeedRatio`, and gates both the time and the ratio on the toggle —
+  which defaults to `UseStandardSeedGoal = 0`, so a default-configured v5
+  season pack uses the ordinary `seedTime`/`seedRatio`, the opposite of v4.
+- **Not modelled, on purpose:** lintarr collects no `seasonPackSeedGoal`, so
+  against a v5 arr `_season_pack_arm` can read the wrong field and v5's
+  season-pack ratio is a fourth arm nothing reads. Closing either is a
+  collection change plus a v5 arr to read from; homelab runs v4, so neither gap
+  is live. Named in `share_limits`, `orphan_inevitability` and the spec's
+  "Known limits".
+- **Receipts:** `docs/measurements/2026-11-21-sonarr-removal-rule-versions.md`
+  (the C# quoted, the identical-member table, and the pinned curl commands to
+  re-derive it) and `docs/64-one-sonarr-version-per-claim.md` (the walkthrough:
+  the citations before and after, and the suite green).
+- **No behaviour change.** Nothing outside docstrings and docs moved; the
+  2855-test suite is unchanged and green.
+
+## #65: a bad category names the field it read
+
+- **The symptom:** `_optional_str_field` formatted its `bad-response` from
+  `names[0]`, the first *candidate* field, not the field it found. The category
+  candidates are `("tvCategory", "movieCategory")`, so a Radarr serving junk in
+  `movieCategory` was reported as `'tvCategory' is not a string` — pointing the
+  operator at a field Radarr does not have. Cosmetic; the refusal itself was
+  right.
+- **The fix:** `_named_client_field` returns `(name, value)` for the first
+  candidate present, and `_optional_str_field` formats from that name.
+  `_client_field` stays as the value-only reader its other two callers want, so
+  nothing else moved.
+- **Why not `names[-1]`:** it would name `movieCategory` on a Sonarr instead —
+  the same bug mirrored. The new test is parametrised over both flavours and
+  also asserts the *other* candidate's name is absent, so a message hedging by
+  naming both would fail too. Measured: the `names[-1]` mutation turns the
+  Sonarr case red.
+- **Receipts:** `docs/65-bad-category-names-its-field.md`, real `lintarr check`
+  runs against a stub Radarr on the base commit and on this branch.
+
+## #66: the neutral facts render under their own namespace
+
+- **The symptom:** `dump-facts` human mode merged the client-neutral facts and
+  the backend's own into one mapping, `{**common, **instance}`, so a backend
+  field named like a neutral one replaced it — two facts collected, one line
+  printed. Nothing clashes today (`ClientFacts.save_paths` against
+  qBittorrent's `save_path` is the near miss), which is why the merge order was
+  never visible. Found by #57's final review.
+- **The fix:** human mode prints the neutral facts under the `common.`
+  namespace the JSON payload already nests them in (`_renderable_facts` in
+  `cli.py`). `common.save_paths` now sits above qBittorrent's `save_path`
+  instead of beside it unlabelled.
+- **Why not the other option:** the issue also offered a test asserting the two
+  key sets are disjoint across registered backends. It leaves the renderer able
+  to shadow and it forbids a backend from naming its own field after a neutral
+  one, which is a rule a backend author would have to learn by failing the
+  suite. `docs/adding-a-backend.md` now says the names may collide.
+- **Mutation round** (whole suite, control either side, throwaway worktree):
+  the flat merge, namespacing the backend half instead, a differently spelt
+  prefix, leaving the `common` container in the mapping, and dropping the
+  neutral facts entirely are all killed. Receipts in
+  `docs/66-common-fact-namespace.md`.
+- **Only the display changed.** The JSON payload, the facts and every check are
+  untouched, so nothing on homelab behaves differently.
+
+## #60: a `..` segment makes a path unplaceable, not a verdict
+
+- **The symptom:** `posix_abs` normalised slashes but kept `..`, and
+  `mount_of` compares with `PurePosixPath.is_relative_to`, which is lexical.
+  A save path `/downloads/../media/tv` was placed on mount `/downloads` though
+  it reaches `/media`. Measured both directions on 6c436c3: a **FAIL** over a
+  pair that really shares a mount, and a **PASS** over a pair that does not.
+- **The fix:** refuse `..` rather than resolve it. Resolving lexically
+  (`posixpath.normpath`) is the other option the issue offered, and it is right
+  only when no earlier component is a symlink — which the string cannot say.
+  Unknown is the honest answer, so the triple is unknown and the finding SKIPs.
+  `posix_abs_or_reason` carries the clause the SKIP detail prints; `posix_abs`
+  is a thin reader of it.
+- **Why the detail changed:** the old wording for an unparseable path was
+  "is not absolute POSIX", which is false of `/downloads/../media/tv`. The new
+  clause names the `..`.
+- **Mutation round** (whole suite, control between every mutant, in a throwaway
+  worktree): dropping the guard, resolving with `normpath`, testing `..` as a
+  substring, and swapping the reason text are all killed. Receipts in
+  `docs/60-dotdot-paths-are-unplaceable.md`.
+- **Nothing on homelab changes:** real arr and qBittorrent paths have no `..`.
+passed 2026-11-19 19:08 UTC. `IN PROGRESS:` lintarr#59 on
+`claude/59-orphan-inevitability-category-inactive-l-1795261877` — the category
+inactive-limit false FAIL, committed and awaiting a PR. Pluggable backends are
+merged and deployed (lintarr#56, homelab#692). P2 slices 1 and 2 are merged,
+and the nightly alert is armed.
+
+## #59: a category inactive limit the global already covers
+
+- **The symptom:** a stack running the Stop action with the arr's Remove
+  Completed ON, where a qBittorrent category sets its own
+  `inactive_seeding_time_limit`, got a FAIL `nothing-reclaims` even when the
+  global inactive limit was armed at or below the category's value — a stack
+  that reclaims perfectly well. Found by #58's final review and the PR review
+  bot.
+- **Why:** `orphan-inevitability` recognises a category's own limit only when
+  the same-arm global covers it (the arr reads the global for a `-2` torrent).
+  Ratio and seeding time did that; `_global_inactive_covers` hard-returned
+  `False`, because `max_inactive_seeding_time` was collected as a flag with no
+  value beside it. The flag alone answers *can the gate fire*, which is all
+  `queue-liveness` ever needed, so the value had never been collected.
+- **The fix:** collect `max_inactive_seeding_time` and send the inactive arm
+  through the one shared `_global_covers`. Verified against source before
+  coding: Sonarr's `HasReachedInactiveSeedingTimeLimit` has the same
+  own-limit-then-global shape as its siblings (read on Sonarr `v4.0.20.3014`,
+  and byte-identical on `v5.0.0.2997` — see
+  `docs/measurements/2026-11-21-sonarr-removal-rule-versions.md`), and
+  qBittorrent publishes both keys, deriving the flag as
+  `(shareLimits.inactiveSeedingTimeLimit >= 0)` and clamping the value to `-1`
+  (`appcontroller.cpp`, `sessionimpl.cpp`, `sharelimits.h` on `master`).
+- **Why the flag survives beside the value:** `_not_inactive_gate` resolves a
+  `field-absent` flag as "no third arm" on purpose, because the preference
+  postdates qBittorrent 4.6. Replacing the flag with the value would have
+  broken that resolution and turned every pre-4.6 client into a SKIP.
+- **The narrower limit left behind, on purpose:** a global armed *above* the
+  category's value still reads as unrecognised and still FAILs. Sonarr compares
+  `now - LastActivity`, which keeps growing after the stop — unlike a ratio or
+  an accumulated seeding time, which freeze — so such a torrent may be removed
+  later. Whether a stopped torrent keeps reporting a growing `last_activity`
+  gap is **unmeasured** here, so it stays a possible false FAIL rather than a
+  guessed PASS. `DECISION NEEDED:` if Tom wants that closed, it is a container
+  measurement (does `last_activity` keep moving on a stopped torrent?), not a
+  code change.
+- **Receipts:** `docs/59-category-inactive-limit-coverage.md` — the same
+  scenario FAILing at 6c436c3 and PASSing here, the three neighbouring stacks
+  (PASS / FAIL / SKIP), the collected preference pair, and a three-mutant round
+  over the whole suite with a control between every mutant.
+
+## #61: the ACTION route reads each category's share-limit action
+
+- **The symptom:** `_action_frees_no_slot` read the global `max_ratio_act`
+  alone, and its docstring said that one value decided everything. It does
+  not. `effectiveShareLimitAction()` asks the torrent, then the category, then
+  the global, and a qBittorrent 5.x category carries its own
+  `share_limit_action`. Global Stop beside category `tv` on
+  `EnableSuperSeeding` was a **PASS** on a stack whose `tv` seeders hold their
+  slots forever — while `orphan-inevitability`, one check lower in the same
+  output, named that exact setting on that exact category.
+- **Why the flagship could not see it:** `effective_action` lived in
+  `share_limits.py`, which imports *from* `queue_liveness`. Reaching it meant
+  moving it up beside the rest of this file's measured qBittorrent semantics
+  (`_can_be_reached`, `USE_GLOBAL`, `_RELEASING_ACTIONS`), which is where
+  `share_limits`' own docstring already says qBittorrent's side comes from.
+  `share_limits` re-exports it, so `orphan_inevitability` and its tests are
+  untouched.
+- **The shape:** a three-valued OR over *routes* — the uncategorised/global
+  one, plus each named category. One route that frees nothing is enough,
+  because the wedge argument is the same monotone one as everywhere else here:
+  seeders accumulate in `max_active_torrents` and never leave, so a single
+  category whose torrents never release fills every slot however well the rest
+  drain.
+- **The mirror case stays a FAIL, deliberately.** Global
+  `EnableSuperSeeding` with `tv` on Stop: a torrent with no category always
+  takes the global route, so the stack can still wedge. What changed is the
+  sentence — `_note_action_routes` names which routes free no slot, and names
+  only categories carrying an action of their *own*, so a `Default` category
+  is not accused of a setting it does not have.
+- **Pinned first, then changed.** `_CATEGORY_DEFERS` × the existing `_ACTIONS`
+  truth table is 24 combinations asserting that nothing moves when a category
+  declines to decide. Exactly three cells of the full matrix change, all
+  PASS → FAIL, all in the `EnableSuperSeeding` column; the receipts are the
+  before/after tables in `docs/61-category-share-limit-action.md`.
+- **One existing test changed meaning**, and only one:
+  `test_one_readable_category_limit_settles_it_despite_an_unreadable_neighbour`
+  now asserts on `_no_category_sets_its_own_limit` directly. An unparseable
+  category body is also a category whose *action* nobody can read, so the
+  surviving verdict is ACTION's honest SKIP on a question that test was never
+  about.
+- **Mutation round** (whole suite, baseline restored between mutants): four of
+  five killed. The fifth — `is True` → `is not False` in the route naming — is
+  an **equivalent mutant** after the own-action filter, and is recorded as
+  unpinned rather than claimed as tested. A sixth, found by the round, was
+  real: resolving an unreadable category map to "no extra routes" changed no
+  verdict because `SEEDING` SKIPs on that input first and is earlier in
+  `_worst_of`. It is pinned on the predicate directly now.
+- **Left open on purpose:** a global action that frees no slot still FAILs the
+  whole client even when every category in use overrides it. Narrowing that
+  wants the arr-side fact of which categories torrents land in, which
+  `queue_liveness.check` cannot reach — it takes a bare `QbtInstance`, not a
+  `ClientInstance`. Parent-category fallback is still unread, the same known
+  limit `orphan-inevitability` carries.
+
+## #70: the deep-JSON test no longer raises on 3.14.10
+
+- **The symptom:** on a clean `main` at 4623438 under CPython 3.14.10, the
+  whole pre-push battery is red on one test. `collect/http.py`'s `get_json`
+  catches `RecursionError` beside `ValueError`, and the test provoked it with a
+  body nested 20,000 deep.
+- **Why it broke:** the depth a CPython can parse is not a constant. Measured,
+  default recursion limit 1000 on both: **3.13.7 raises at 20,000**; **3.14.10
+  parses 20,000** and raises at 100,000. The guard was never wrong — the
+  *provocation* was interpreter-dependent.
+- **The fix is test-only.** Nothing in `src/` changed. A
+  `_RecursionErrorOnDecode(httpx.Response)` subclass raises from `.json()`
+  directly, so the `except` arm is reached on any interpreter at any recursion
+  limit; a second test keeps a real 200,000-deep body and asserts only the
+  version-independent property (returns a value **or** raises `ServiceError`,
+  never `RecursionError`), asserting in both branches.
+- **Mutation round** (whole suite, both interpreters, control between every
+  mutant): dropping `RecursionError` from the `except` kills the named test on
+  3.13.7 and 3.14.10 alike; the mirror mutant dropping `ValueError` is killed
+  only by the *other* tests, so the new pair is specific to its arm. Receipts
+  in `docs/70-recursion-error-provocation.md`.
+- **Left alone on purpose:** CI still pins `python-version: "3.13"` /
+  `UV_PYTHON: "3.13"`. Testing 3.14 in CI is a separate decision for Tom, and
+  the walkthrough shows the suite green on both so the matrix is cheap if he
+  wants it.
 
 ## `orphan-inevitability`: does anything remove finished downloads?
 
@@ -30,13 +372,70 @@ homelab#692). P2 slices 1 and 2 are merged, and the nightly alert is armed.
   category fallback; older arrs not knowing `stoppedUP`; Sonarr v5's
   season-pack ratio/goal toggle; Cleanuparr-reliant stacks FAIL until
   suppression exists. No size is reported (runtime state).
-- **Follow-ups** are GitHub issues labelled `action` (#59-#68, filed
-  2026-11-19): `gh issue list --repo tclancy/lintarr --label action`.
-  Correctness first: #59 (category inactive limit false-FAIL), #60 (`..` in
-  paths), #61 (queue-liveness ignores category actions). Then #62
-  (conformance-test share-limit actions), then wording/tidying #63-#68.
-  The last roadmap check, `seed-goal-conflict` (informational), is not yet
-  an issue.
+- **Follow-ups** live in the issue tracker, not in this file:
+  `gh issue list --repo tclancy/lintarr`. The #59-#68 batch filed 2026-11-19
+  has landed (#61's issue is still open, though its fix merged in
+  lintarr#74), and the share-limit actions are now conformance-tested
+  (lintarr#62, below). `seed-goal-conflict` (informational) is the one
+  roadmap check left, and has no issue yet.
+
+## #62: the share-limit actions are measured, not assumed
+
+- **What it adds:** `tests/conformance/test_share_limit_actions.py`, 16
+  container items in the nightly, pinning what each `ShareLimitAction` does to
+  the torrent *and* to its files. The table lives in
+  `tests/conformance/firing.py` (`FATES`) and the check's `ACTION_BY_NAME` is
+  asserted against it, so an action nobody measured cannot be mapped silently.
+- **Measured 2026-11-21** (`docs/measurements/2026-11-21-qbt-share-limit-actions.md`,
+  reproduce with `uv run python tools/probe_qbt_share_limits.py`): Stop (0)
+  leaves the torrent `stoppedUP` with its files; Remove (1) drops the torrent
+  and **keeps** them (the orphan `remove-keeps-files` is about);
+  RemoveWithContent (3) takes both; EnableSuperSeeding (2) leaves it seeding
+  with `super_seeding` on. A category's action overrides the global — each of
+  the four measured under two contradicting globals — and a `Default` category
+  takes whichever fate the global names.
+- **Why the harness writes `categories.json`:** qBittorrent 5.2.3's WebAPI
+  cannot set a category's share-limit action (`createCategory` /
+  `editCategory` read only the paths), so the category test pre-seeds
+  `<config>/qBittorrent/categories.json` before the container starts.
+  `start_qbt` gained an optional `/config` mount for it.
+- **One spec correction:** the *global* `max_ratio_act` can never read back
+  `Default`. Set to `-1` it reads back `0`, because qBittorrent coerces the
+  stored global to Stop (`sessionimpl.cpp:554-555`). The check's `-1` arm is
+  unreachable from this input rather than wrong; the spec's Inputs table said
+  "`-1` Default is observable" and now says otherwise.
+- **Local gate 2026-11-21:** non-container suite 2853 passed; the 16 new items
+  passed in 88.6 s on their own; the whole nightly ran 56 items in 21 min 12 s
+  with one failure, `test_uploading_seeders[U0-off]`, the documented macOS
+  bring-up flake (classified `harness-error`), which passed on its own in
+  144.9 s.
+- **Re-measured after merging main (e3383d3), 2026-11-21:** non-container
+  suite 2931 passed; the 16 new items passed in 89.7 s on their own; the whole
+  nightly ran 56 items, all passing, in 1352 s = 22 min 32 s (79 s slower than
+  the run the workflow comment quotes; the 35 min step timeout is unchanged).
+  The `Remove` row mutated to "deletes its files" fails both the global and
+  the category `Remove` case on `file_exists`. Not measured: the `/config`
+  bind mount on the Linux CI runner — the first nightly after merge is that
+  test. Not pushed; no PR yet.
+
+### #63: the Stop + Remove Completed PASS line
+
+- **The symptom:** `_stop_with_arr_removal` reached its PASS by asking
+  `can_fire_unrecognised`, which is False for *two* different stacks — one
+  where a limit fires and the arr recognises it, and one where no limit can
+  fire at all. Both printed "qBittorrent stops at the limit and the arr
+  removes completed downloads", so the second claimed a stop that cannot
+  happen. The verdict was always right; only the sentence was wrong.
+- **The fix:** a new `_arr_reclaims` asks `can_fire` once more and, when it is
+  False, reuses the existing "no limit can fire; seeding is unlimited" line
+  (the spec already listed it as a PASS detail). `can_fire` unknown keeps the
+  stop line: a limit may fire, and if one does the arr removes it.
+- **Pinned both ways:** a test per reason, and two mutants (fix removed; guard
+  widened to `is not None`) each leave the suite red. Receipts in
+  `docs/63-pass-detail-no-limit-fires.md`, which also renders both stacks
+  through the CLI's own `_render_findings`.
+- **No live run:** the homelab's action is RemoveWithContent, which settles
+  every pair before this line is reachable, so its PASS detail is unchanged.
 
 ## `hardlink-futility`: the first shared check
 
@@ -141,8 +540,8 @@ consistency.
   `(0,0,3,2,0)->(3,0,2,3,0)`. Uploading seeders yield `max_active_torrents`
   slots exactly as idle ones do, the slow exemption made no difference, and
   `_WEDGED`'s limits do not wedge through seeders on 5.2.3. The nightly now
-  runs 38 items, ~21 min measured locally (worst case with retries ~32 min vs
-  the 35 min step timeout). **Watch item:** a `missingFiles` on the first
+  runs 56 items, ~21 min measured locally (38 items when this was written;
+  worst case with retries ~33 min vs the 35 min step timeout). **Watch item:** a `missingFiles` on the first
   seeder add was seen twice in ~60 adds, both after a fresh pair (macOS Docker, cause unconfirmed); seeder data is now
   fsynced before the add and the one retry absorbs a single hit.
   Decided (Tom, 2026-11-17): leave the `_WEDGED` pin as it is. Still open: the `_WEDGED` pin (`tests/test_check_cli.py`, exit
