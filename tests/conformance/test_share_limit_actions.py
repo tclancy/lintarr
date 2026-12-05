@@ -12,7 +12,7 @@ module-scoped one whose categories carry an action before it starts (the
 WebAPI cannot set one; see `tests/conformance/categories.py`).
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 import pytest
 
@@ -21,10 +21,13 @@ from tests.conformance.categories import qbt_with_categories
 from tests.conformance.firing import (
     FATE_BY_NAME,
     FATES,
+    MATERIALISED_PARENT,
+    SUBCATEGORY_ACTIONS,
     Fate,
     Observed,
     arm_ratio_zero,
     disarm,
+    expected_fate,
     watch_until_fired,
 )
 from tests.conformance.qbt import QbtHarness
@@ -100,10 +103,13 @@ def test_each_action_string_reads_back_from_the_categories_endpoint(
     assert set(CATEGORIES.values()) == set(ACTION_BY_NAME) | {DEFAULT_ACTION}
 
 
-def _fates_under_global(categorised: QbtHarness, action: int) -> dict[str, Observed]:
+def _fates_under_global(
+    categorised: QbtHarness, action: int, categories: Iterable[str] = CATEGORIES
+) -> dict[str, Observed]:
     """Seed one torrent per category, then fire one global limit over the lot."""
     disarm(categorised, action)
-    torrents = {name: make_torrent(f"share-cat-{name}-{action}") for name in CATEGORIES}
+    slug = {name: name.replace("/", "-") for name in categories}
+    torrents = {name: make_torrent(f"share-cat-{slug[name]}-{action}") for name in categories}
     for name, t in torrents.items():
         add_settled(categorised, t, complete=True, want="stalledUP", category=name)
     arm_ratio_zero(categorised, action)
@@ -154,3 +160,78 @@ def test_the_default_category_action_follows_the_global(
     batch = {"RemoveWithContent": under_remove_with_content, "Stop": under_stop}[global_action]
 
     assert batch[DEFAULT_CATEGORY] == FATE_BY_NAME[global_action].observed
+
+
+# --- a subcategory's inherited action (lintarr#61) ------------------------------
+#
+# `Default` on a subcategory is not "ask the global": `categoryShareLimitAction()`
+# recurses on the parent category name, so the nearest ancestor that names an
+# action decides and only a chain naming nothing anywhere reaches
+# `max_ratio_act`. `share_limits.effective_action` walks that chain, and these
+# are the cases it walks it for. Two globals again, so no row below can be the
+# global's fate in disguise.
+
+_SUBCATEGORIES = sorted(SUBCATEGORY_ACTIONS)
+
+
+@pytest.fixture(scope="module")
+def nested(tmp_path_factory: pytest.TempPathFactory) -> Iterator[QbtHarness]:
+    """A client whose categories include subcategories, actions already set."""
+    with qbt_with_categories(tmp_path_factory.mktemp("nested"), SUBCATEGORY_ACTIONS) as harness:
+        yield harness
+
+
+def test_subcategories_are_one_flat_map_keyed_by_their_full_name(nested: QbtHarness) -> None:
+    """Why walking up is string work: the endpoint reports no tree and no parent
+    pointer, just `tv` and `tv/anime` side by side. A subcategory written
+    without its parent gets one, as `Default`, which is why a chain naming
+    nothing still ends at the global."""
+    reported = {name: body["share_limit_action"] for name, body in nested.categories().items()}
+
+    assert reported == SUBCATEGORY_ACTIONS | {MATERIALISED_PARENT: DEFAULT_ACTION}
+
+
+def test_no_preference_gates_the_parent_fallback(nested: QbtHarness) -> None:
+    """5.2.3 publishes no subcategory flag over the API at all, so there is no
+    preference for `effective_action` to read before following a parent. The
+    write is what makes the absence meaningful: setPreferences answers 200 and
+    ignores a key it does not know, and the key is still absent afterwards."""
+    nested.set_prefs({"use_subcategories": True})
+
+    assert "use_subcategories" not in nested.preferences()
+
+
+@pytest.fixture(scope="module")
+def nested_under_stop(nested: QbtHarness) -> dict[str, Observed]:
+    """Every subcategory's fate with the global action set to Stop (0)."""
+    return _fates_under_global(nested, FATE_BY_NAME["Stop"].action, SUBCATEGORY_ACTIONS)
+
+
+@pytest.fixture(scope="module")
+def nested_under_super_seeding(
+    nested_under_stop: dict[str, Observed], nested: QbtHarness
+) -> dict[str, Observed]:
+    """The same under EnableSuperSeeding (2). Ordered after the first batch by
+    depending on it, so the two never share a client."""
+    return _fates_under_global(
+        nested, FATE_BY_NAME["EnableSuperSeeding"].action, SUBCATEGORY_ACTIONS
+    )
+
+
+@pytest.mark.parametrize("category", _SUBCATEGORIES)
+def test_the_nearest_named_action_decides_under_a_stop_global(
+    nested_under_stop: dict[str, Observed], category: str
+) -> None:
+    """`tv/anime` super seeds beside a global that drains: lintarr#61's false
+    PASS, one level down."""
+    assert nested_under_stop[category] == expected_fate(category, 0).observed
+
+
+@pytest.mark.parametrize("category", _SUBCATEGORIES)
+def test_the_nearest_named_action_decides_under_a_super_seeding_global(
+    nested_under_super_seeding: dict[str, Observed], category: str
+) -> None:
+    """The opposite global, where `movies/4k` is stopped by `movies` and
+    `tv/own/deep` by `tv/own` rather than super-seeded by the global or by
+    `tv` above it."""
+    assert nested_under_super_seeding[category] == expected_fate(category, 2).observed

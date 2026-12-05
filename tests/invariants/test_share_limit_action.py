@@ -44,7 +44,9 @@ from lintarr.clients.qbittorrent.queue_liveness import (
     _RELEASING_ACTIONS,
     ACTION,
     _action_frees_no_slot,
+    _ancestors,
     check,
+    effective_action,
 )
 from lintarr.facts import Unknown
 from lintarr.outcomes import Outcome
@@ -437,3 +439,247 @@ def test_a_null_category_map_is_no_categories_for_the_action_route_too():
     assert (
         check(qbt_with(**SLOTS, max_ratio_act=0, categories=None), NO_GOALS).outcome is Outcome.PASS
     )
+
+
+# ---------------------------------------------------------------------------
+# lintarr#61 — a `Default` subcategory inherits its PARENT category's action.
+# ---------------------------------------------------------------------------
+#
+# `categoryShareLimitAction()` recurses on the parent category name, so
+# `Default` on a subcategory means "ask the category above me", and only a
+# chain that names nothing anywhere reaches the global `max_ratio_act`. Reading
+# the category map flat was therefore lintarr#61's false PASS one level down: a
+# `Default` `tv/anime` under a super-seeding `tv` read as "takes the global",
+# so a draining global cleared a route whose torrents never release a slot.
+#
+# Every row below is measured on the pinned 5.2.3 image rather than read off
+# the source — docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md
+# and tests/conformance/test_share_limit_actions.py, which pins the same cases
+# against a real client. The four facts those runs establish:
+#
+#   1. a `Default` subcategory takes its parent's action, not the global's
+#      (`tv/anime` super-seeded under a global Stop);
+#   2. the nearest ancestor that names an action wins (`a/own/deep` was
+#      stopped by `a/own`, not super-seeded by `a`);
+#   3. the walk crosses `Default` levels (`a/b/c` reached `a`);
+#   4. a chain that names nothing reaches the global (`music`, `orphan/x`).
+#
+# No preference gates it: 5.2.3 publishes no subcategory flag over the API
+# (`setPreferences` ignored `use_subcategories` and it read back absent), and
+# the inheritance happened anyway.
+
+
+def _categories(actions):
+    """A category map carrying one `share_limit_action` per category."""
+    return {"categories": {name: {"share_limit_action": a} for name, a in actions.items()}}
+
+
+#: `(global action, parent action, subcategory action) -> the action
+#: qBittorrent applies to the subcategory`. Written out rather than computed:
+#: the point is to state the chain's three outcomes — the child decides, else
+#: the parent, else the global — not to re-run the implementation's walk and
+#: agree with it. Both globals are in the table so no row can be the global's
+#: value in disguise, and the two category axes are the actions whose fates are
+#: furthest apart (`Stop` frees the slot, `EnableSuperSeeding` never does).
+_INHERITANCE = {
+    # The subcategory names its own action: nothing above it is consulted.
+    (0, "Stop", "EnableSuperSeeding"): 2,
+    (0, "EnableSuperSeeding", "Stop"): 0,
+    (0, "Stop", "Stop"): 0,
+    (0, "EnableSuperSeeding", "EnableSuperSeeding"): 2,
+    (2, "Stop", "EnableSuperSeeding"): 2,
+    (2, "EnableSuperSeeding", "Stop"): 0,
+    (2, "Stop", "Stop"): 0,
+    (2, "EnableSuperSeeding", "EnableSuperSeeding"): 2,
+    # The subcategory defers: the parent decides, and the global never runs.
+    (0, "Stop", "Default"): 0,
+    (0, "EnableSuperSeeding", "Default"): 2,
+    (2, "Stop", "Default"): 0,
+    (2, "EnableSuperSeeding", "Default"): 2,
+    # Nothing in the chain names an action: the global decides, as before.
+    (0, "Default", "Default"): 0,
+    (2, "Default", "Default"): 2,
+    # The parent defers and the child does not: the child still decides.
+    (0, "Default", "EnableSuperSeeding"): 2,
+    (2, "Default", "Stop"): 0,
+}
+
+
+@pytest.mark.parametrize(("chain", "expected"), sorted(_INHERITANCE.items(), key=repr), ids=repr)
+def test_a_subcategory_resolves_through_its_parent_then_the_global(chain, expected):
+    """The whole chain, stated row by row."""
+    act, parent, child = chain
+    qbt = qbt_with(**SLOTS, max_ratio_act=act, **_categories({"tv": parent, "tv/anime": child}))
+
+    assert effective_action(qbt, "tv/anime") == expected, (
+        f"global {act}, category tv {parent}, subcategory tv/anime {child}"
+    )
+
+
+def test_the_inheritance_table_reaches_both_actions():
+    """Reachability control: a table of one answer would prove nothing."""
+    assert set(_INHERITANCE.values()) == {0, 2}
+
+
+def test_the_nearest_ancestor_that_names_an_action_wins():
+    """Measured: `a/own/deep` was stopped by `a/own`, not super-seeded by `a`.
+
+    The grandparent must not reach past a parent that decides, which is the
+    difference between walking up to the nearest action and walking up to the
+    root.
+    """
+    qbt = qbt_with(
+        **SLOTS,
+        max_ratio_act=2,
+        **_categories({"a": "EnableSuperSeeding", "a/own": "Stop", "a/own/deep": "Default"}),
+    )
+
+    assert effective_action(qbt, "a/own/deep") == 0
+
+
+def test_the_walk_crosses_a_deferring_level():
+    """Measured: `a/b/c` reached `a` through a `Default` `a/b`.
+
+    A walk that stopped at the first parent would read `a/b`'s `Default` as the
+    global and hand `a/b/c` a draining action on a stack where it super-seeds.
+    """
+    qbt = qbt_with(
+        **SLOTS,
+        max_ratio_act=0,
+        **_categories({"a": "EnableSuperSeeding", "a/b": "Default", "a/b/c": "Default"}),
+    )
+
+    assert effective_action(qbt, "a/b/c") == 2
+
+
+def test_a_chain_that_names_no_action_anywhere_still_reaches_the_global():
+    """Measured: `orphan/x` under an absent `orphan` took the global's fate.
+
+    qBittorrent materialises the missing parent as `Default`, so the walk ends
+    at the global either way — the pre-lintarr#61 answer, which must not move.
+    """
+    qbt = qbt_with(**SLOTS, max_ratio_act=2, **_categories({"orphan/x": "Default"}))
+
+    assert effective_action(qbt, "orphan/x") == 2
+
+
+@pytest.mark.parametrize(
+    ("category", "chain"),
+    [
+        ("", ()),
+        ("tv", ("tv",)),
+        ("tv/anime", ("tv/anime", "tv")),
+        ("tv/anime/kids", ("tv/anime/kids", "tv/anime", "tv")),
+    ],
+    ids=repr,
+)
+def test_a_category_name_walks_up_one_segment_at_a_time(category, chain):
+    """Nearest first, and an uncategorised torrent has nothing above it.
+
+    Pins the order the walk depends on and the separator it splits on. A
+    root-first chain would answer with the outermost action rather than the
+    nearest, which is the row `test_the_nearest_ancestor_that_names_an_action_wins`
+    measures.
+    """
+    assert _ancestors(category) == chain
+
+
+def test_a_super_seeding_parent_wedges_its_deferring_subcategory():
+    """The false PASS this half of lintarr#61 is about.
+
+    Global Stop, `tv` on EnableSuperSeeding, and `tv/anime` deferring. Every
+    torrent Sonarr files into `tv/anime` keeps its slot at the limit, so they
+    accumulate until `max_active_torrents` is gone — homelab#393's shape, and
+    reading the map flat PASSed it.
+    """
+    qbt = qbt_with(
+        **SLOTS,
+        max_ratio_act=0,
+        **_categories({"tv": "EnableSuperSeeding", "tv/anime": "Default"}),
+    )
+
+    finding = check(qbt, NO_GOALS)
+
+    assert finding.outcome is Outcome.FAIL
+    assert finding.conflict == ACTION
+    assert finding.detail == "the share-limit action frees no slot for category tv"
+
+
+def test_every_subcategory_of_one_wedged_parent_names_one_setting():
+    """Three routes, one setting to change, so one name in the sentence.
+
+    The children are not the operator's to fix: they are set to `Default`
+    exactly as intended, and `tv` is the whole remedy.
+    """
+    qbt = qbt_with(
+        **SLOTS,
+        max_ratio_act=0,
+        **_categories({"tv": "EnableSuperSeeding", "tv/anime": "Default", "tv/kids": "Default"}),
+    )
+
+    finding = check(qbt, NO_GOALS)
+
+    assert finding.outcome is Outcome.FAIL
+    assert finding.detail == "the share-limit action frees no slot for category tv"
+
+
+def test_a_wedged_subcategory_names_itself_and_not_its_parent():
+    """The mirror: the subcategory decides, so it is the setting to change.
+
+    `tv` defers to a global that drains, and only `tv/anime` wedges. Naming
+    `tv` here would send an operator to a category that is configured exactly
+    as intended.
+    """
+    qbt = qbt_with(
+        **SLOTS,
+        max_ratio_act=0,
+        **_categories({"tv": "Default", "tv/anime": "EnableSuperSeeding"}),
+    )
+
+    finding = check(qbt, NO_GOALS)
+
+    assert finding.outcome is Outcome.FAIL
+    assert finding.detail == "the share-limit action frees no slot for category tv/anime"
+
+
+def test_a_stopping_subcategory_does_not_rescue_its_super_seeding_parent():
+    """A child that drains says nothing about the torrents its parent holds.
+
+    `tv` still wedges on its own torrents, so the verdict stands and the
+    sentence names `tv` alone — not the child that is already correct.
+    """
+    qbt = qbt_with(
+        **SLOTS,
+        max_ratio_act=0,
+        **_categories({"tv": "EnableSuperSeeding", "tv/anime": "Stop"}),
+    )
+
+    finding = check(qbt, NO_GOALS)
+
+    assert finding.outcome is Outcome.FAIL
+    assert finding.detail == "the share-limit action frees no slot for category tv"
+
+
+def test_an_unreadable_parent_action_does_not_fall_through_to_the_global():
+    """A level nobody could read may name an action, so the chain is unknown.
+
+    Deferring past it would answer from the global — a setting qBittorrent
+    would never have consulted if that parent names an action of its own. The
+    global here drains, so the optimistic reading is a PASS, which is what
+    makes the assertion sharp.
+    """
+    categories = {"categories": {"tv": {"share_limit_action": None}, "tv/anime": {}}}
+    qbt = qbt_with(**SLOTS, max_ratio_act=0, **categories)
+
+    assert effective_action(qbt, "tv/anime") is None
+    assert check(qbt, NO_GOALS).outcome is Outcome.SKIP
+
+
+def test_an_unreadable_subcategory_action_does_not_inherit_a_draining_parent():
+    """The same rule at the level below: unknown stops the walk where it is."""
+    categories = {
+        "categories": {"tv": {"share_limit_action": "Stop"}, "tv/anime": {"share_limit_action": 5}}
+    }
+    qbt = qbt_with(**SLOTS, max_ratio_act=0, **categories)
+
+    assert effective_action(qbt, "tv/anime") is None

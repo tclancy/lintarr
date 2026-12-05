@@ -80,6 +80,53 @@ FATES = (
 )
 
 FATE_BY_NAME = {fate.name: fate for fate in FATES}
+FATE_BY_ACTION = {fate.action: fate for fate in FATES}
+
+#: A subcategory tree, `category -> its own share_limit_action`, measured
+#: 2026-12-05 on the same image: docs/measurements/2026-12-05-qbt-subcategory-
+#: share-limit-action.md. `Default` on a subcategory means "ask the category
+#: above me" (`categoryShareLimitAction()` recurses on the parent name), which
+#: `share_limits.effective_action` reads for `orphan-inevitability` and
+#: `queue_liveness`'s ACTION route alike. Every row is one of the four facts
+#: the measurement establishes; `orphan/x`'s parent is deliberately not written
+#: at all, and qBittorrent materialises it as `Default`.
+SUBCATEGORY_ACTIONS: dict[str, str] = {
+    "tv": "EnableSuperSeeding",
+    "tv/anime": "Default",  # the parent decides
+    "tv/anime/kids": "Default",  # the walk crosses a deferring level to reach `tv`
+    "tv/own": "Stop",  # its own action beats the parent's
+    "tv/own/deep": "Default",  # the NEAREST ancestor that names one, not the root
+    "movies": "Stop",
+    "movies/4k": "Default",  # a parent that overrides a super-seeding global
+    "music": "Default",  # no parent: the global, as before
+    "orphan/x": "Default",  # an absent parent names nothing either
+}
+
+#: Which category's own action qBittorrent applied to each of the above; `""`
+#: for the global `max_ratio_act`. The measurement is run under two
+#: contradicting globals, so no row can be the global's fate in disguise.
+SUBCATEGORY_DECIDED_BY: dict[str, str] = {
+    "tv": "tv",
+    "tv/anime": "tv",
+    "tv/anime/kids": "tv",
+    "tv/own": "tv/own",
+    "tv/own/deep": "tv/own",
+    "movies": "movies",
+    "movies/4k": "movies",
+    "music": "",
+    "orphan/x": "",
+}
+
+#: The parent qBittorrent adds for a subcategory written without one.
+MATERIALISED_PARENT = "orphan"
+
+
+def expected_fate(category: str, global_action: int) -> Fate:
+    """The fate `SUBCATEGORY_DECIDED_BY` predicts for *category* under *global_action*."""
+    owner = SUBCATEGORY_DECIDED_BY[category]
+    if not owner:
+        return FATE_BY_ACTION[global_action]
+    return FATE_BY_NAME[SUBCATEGORY_ACTIONS[owner]]
 
 
 def set_share_limit_prefs(qbt: QbtHarness, prefs: Mapping[str, object]) -> None:

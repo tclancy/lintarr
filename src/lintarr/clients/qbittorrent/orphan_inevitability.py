@@ -20,7 +20,8 @@ pair without reading reachability, so an input only reachability needs can
 never turn it into a SKIP.
 
 Known limits (spec "Known limits"): an indexer pinned to another client is still
-counted; parent categories are not followed; older arr builds that miss
+counted; a parent category's *action* is followed and its *limits* are not
+(measured 2026-12-05, ``share_limits``); older arr builds that miss
 qBittorrent 5's ``stoppedUP`` are not modelled; Sonarr ``v5.0.0.2997``'s
 season-pack goal toggle and season-pack ratio are not modelled, which is the
 one place the removal reading differs by version (``_season_pack_arm``);

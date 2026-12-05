@@ -476,6 +476,15 @@ DEFAULT_ACTION = "Default"
 #: same answer every ``Default`` and every absent category gets.
 UNCATEGORISED = ""
 
+#: What separates a subcategory from its parent in a category name. qBittorrent
+#: keeps subcategories in the same flat map, keyed by the full name (``tv`` and
+#: ``tv/anime`` are two entries), so a parent is a prefix and nothing else:
+#: measured on the pinned image, where writing ``orphan/x`` alone also
+#: materialised ``orphan`` as a ``Default`` entry of its own.
+#: ``Session::isValidCategoryName`` refuses ``\`` and an empty segment, so this
+#: is the only separator a name can carry.
+SUBCATEGORY_SEPARATOR = "/"
+
 
 def _category_body(qbt: QbtInstance, category: str) -> dict[str, Any] | None:
     """Category *category*'s body; ``{}`` when there is none, ``None`` if unreadable.
@@ -505,14 +514,86 @@ def _category_action(body: dict[str, Any]) -> int | str | None:
     return ACTION_BY_NAME.get(name) if isinstance(name, str) else None
 
 
+def _ancestors(category: str) -> tuple[str, ...]:
+    """*category*, then each category above it, nearest parent first.
+
+    ``"tv/anime/kids"`` is ``("tv/anime/kids", "tv/anime", "tv")``, and
+    ``UNCATEGORISED`` is empty: a torrent with no category has no category to
+    inherit from. Names are the whole chain because qBittorrent's map is flat
+    (``SUBCATEGORY_SEPARATOR``), so walking up is string work and needs no
+    second read.
+    """
+    chain = []
+    name = category
+    while name:
+        chain.append(name)
+        name = name.rpartition(SUBCATEGORY_SEPARATOR)[0]
+    return tuple(chain)
+
+
+def _decide_action(qbt: QbtInstance, category: str) -> tuple[str, int] | None:
+    """Which setting decides *category*'s action, and the action it names.
+
+    ``(category, action)`` when a category in the chain names one — the
+    category itself or, failing that, its nearest ancestor that does.
+    ``(UNCATEGORISED, global)`` when none does, which is the global
+    ``max_ratio_act`` and the answer every all-``Default`` chain gets.
+    ``None`` when a level could not be read.
+
+    Returning *who* decided and not only *what* they said is what lets an
+    ``ACTION`` finding name the one setting an operator has to change
+    (``_routes_that_free_no_slot``): with inheritance in play, the wedged
+    torrents and the wrong setting are no longer the same category.
+
+    A level we could not read ends the walk unknown rather than deferring
+    upwards. An unreadable ``share_limit_action`` may name an action of its
+    own, in which case no ancestor is ever consulted, so inheriting past it
+    would answer from a setting qBittorrent would never have reached.
+    """
+    for name in _ancestors(category):
+        body = _category_body(qbt, name)
+        if body is None:
+            return None
+        action = _category_action(body)
+        if isinstance(action, int):
+            return name, action
+        if action != DEFAULT_ACTION:
+            return None
+    act = _as_limit(qbt.max_ratio_act)
+    return None if act is None else (UNCATEGORISED, act)
+
+
 def effective_action(qbt: QbtInstance, category: str) -> int | None:
     """The share-limit action for a torrent in *category*, or ``None`` if unknown.
 
-    A category's named action overrides; ``"Default"``, a missing key, ``""``
-    and a category not in the map all use the global ``max_ratio_act``. This is
-    ``effectiveShareLimitAction()``: the torrent's own action, then the
-    category's, then the global — and Sonarr sets no per-torrent action, so the
-    chain starts at the category.
+    A category's named action overrides; a ``"Default"`` or missing key defers
+    to its **parent category** and, when no ancestor names one either, to the
+    global ``max_ratio_act``. ``""`` and a category not in the map take the
+    global. This is ``effectiveShareLimitAction()``: the torrent's own action,
+    then the category's, then the global — and Sonarr sets no per-torrent
+    action, so the chain starts at the category.
+
+    **The parent step is measured, not read off the source** (lintarr#61,
+    ``docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md``, the
+    pinned 5.2.3 image): with a global ``Stop``, a torrent in ``tv/anime``
+    whose action is ``Default`` ended up **super seeding** because ``tv`` said
+    ``EnableSuperSeeding``, and under a global ``EnableSuperSeeding`` a
+    ``Default`` ``movies/4k`` was **stopped** by ``movies``. The nearest
+    ancestor that names an action wins (``tv/own/deep`` took ``tv/own``'s
+    Stop, not ``tv``'s super seeding), the walk crosses ``Default`` levels
+    (``tv/anime/kids`` reached ``tv``), and a chain naming nothing anywhere
+    reaches the global (``music``, and ``orphan/x`` whose parent was never
+    written). No preference gates it: 5.2.3 publishes no subcategory flag over
+    the API at all, and the inheritance happened anyway.
+
+    Reading the map flat was the same false PASS lintarr#61 is about, one level
+    down: a ``Default`` subcategory of a super-seeding parent read as "takes
+    the global", so a draining global cleared a route whose torrents never
+    release. **The action only**: a category's ``ratio_limit``,
+    ``seeding_time_limit`` and ``inactive_seeding_time_limit`` are still read
+    from the flat map (``_own_share_limit``), because whether
+    ``categoryRatioLimit()`` and its siblings recurse the same way is
+    unmeasured.
 
     Lives here rather than in ``share_limits`` as of lintarr#61, with the rest
     of this file's measured qBittorrent semantics. ``share_limits`` says in its
@@ -521,13 +602,8 @@ def effective_action(qbt: QbtInstance, category: str) -> int | None:
     ``queue_liveness``'s own ``ACTION`` route could not reach it, and read only
     the global for two releases.
     """
-    body = _category_body(qbt, category)
-    if body is None:
-        return None
-    action = _category_action(body)
-    if action == DEFAULT_ACTION:
-        return _as_limit(qbt.max_ratio_act)
-    return action if isinstance(action, int) else None
+    decided = _decide_action(qbt, category)
+    return None if decided is None else decided[1]
 
 
 def _frees_no_slot_in(qbt: QbtInstance, category: str) -> bool | None:
@@ -563,6 +639,12 @@ def _action_frees_no_slot(qbt: QbtInstance) -> bool | None:
     ``categoryShareLimitAction()``, and a qBittorrent 5.x category carries its
     own ``share_limit_action`` — so a category naming an action decides for its
     own torrents and the global never runs for them (lintarr#61).
+
+    A route's action is ``effective_action``'s, so it is the one a
+    **subcategory inherits from its parent** as well: measured, a ``Default``
+    ``tv/anime`` under a super-seeding ``tv`` never releases whatever the
+    global says. Each category in the map is still exactly one route; what
+    changed is which setting answers for it.
 
     **A disjunction over routes, not a single value**, because the wedge
     argument is per-torrent and the rest of this file's is too: seeders
@@ -1023,6 +1105,16 @@ def _own_share_limit(category: dict[str, Any], key: str) -> bool | None:
     different thing entirely: the key IS there and we cannot read what it says,
     so that stays unknown.
 
+    **Read flat, unlike the action** (lintarr#61): *this* category's key and no
+    ancestor's. A subcategory's ``-2`` may well defer to a parent that sets a
+    limit the way a ``Default`` action defers to a parent that names one, but
+    whether ``categoryRatioLimit()`` and its siblings recurse on
+    ``parentCategoryName`` is unmeasured, and ``effective_action``'s walk is
+    measured. The premise this feeds is an aggregate over every category
+    (``_no_category_sets_its_own_limit``), where a parent that sets a limit
+    already answers False on its own account, so the gap is in
+    ``share_limits``' per-category reading rather than here.
+
     **A category that overrides its limit to unreachable still reads as
     "inherits" here, and that is lintarr#33's remaining slice.** Only ``-2``
     defers: ``categoryRatioLimit()`` returns any other value verbatim, so a
@@ -1373,29 +1465,44 @@ def _route_name(category: str) -> str:
     return _GLOBAL_ROUTE_NAME if category == UNCATEGORISED else f"category {category}"
 
 
-def _names_its_own_action(qbt: QbtInstance, category: str) -> bool:
-    """True when *category* carries a readable ``share_limit_action`` of its own."""
-    body = _category_body(qbt, category)
-    return body is not None and isinstance(_category_action(body), int)
+def _setting_behind(qbt: QbtInstance, category: str) -> str | None:
+    """The setting to go and change for *category*, when its torrents keep their slot.
+
+    ``UNCATEGORISED`` for the global, a category name for a category's own
+    action — its own, or the ancestor's it inherits (``_decide_action``).
+    ``None`` when this route frees a slot or nobody could read it, which is
+    the **settled-True-only** filter: a route nobody could read did not
+    contribute to the FAIL — ``_any_of`` reached True without it — so naming it
+    would send an operator to a category that may be configured correctly.
+    """
+    if _frees_no_slot_in(qbt, category) is not True:
+        return None
+    decided = _decide_action(qbt, category)
+    return None if decided is None else decided[0]
 
 
 def _routes_that_free_no_slot(qbt: QbtInstance) -> tuple[str, ...]:
-    """Name every route whose effective action leaves the torrent running.
+    """Name every setting that leaves some route's torrents running, each once.
 
-    Two filters, each of which was a misleading sentence on a real finding
-    before it existed:
+    Keyed on the **deciding** setting rather than on the route, which collapses
+    two kinds of duplicate that each read as an accusation about a category
+    configured exactly as intended:
 
-    - **Settled True only.** A route nobody could read did not contribute to
-      the FAIL — ``_any_of`` reached True without it — so naming it would send
-      an operator to a category that may be configured correctly.
-    - **Categories with an action of their own.** A category resolving to the
-      global is already covered by the global route's name, and listing it
-      again reads as "this category is set wrong" about a category that is set
-      to ``Default``. On the measured homelab stack both categories defer, so a
-      global that frees nothing used to name all three routes for one setting.
+    - **A category resolving to the global.** Already covered by the global
+      route's name, and listing it again reads as "this category is set wrong"
+      about a category set to ``Default``. On the measured homelab stack both
+      categories defer, so naming every route that frees no slot listed all
+      three for one setting.
+    - **Subcategories of a wedged parent** (lintarr#61). ``tv``,
+      ``tv/anime`` and ``tv/kids`` are three routes and one setting; the
+      operator changes ``tv``, and the two children are not theirs to fix.
+
+    The global comes first and the categories follow in the map's own order, so
+    the sentence reads the way it did before subcategories were followed.
     """
-    own = tuple(c for c in _category_routes(qbt) or () if _names_its_own_action(qbt, c))
-    return tuple(_route_name(c) for c in (UNCATEGORISED, *own) if _frees_no_slot_in(qbt, c) is True)
+    routes = (UNCATEGORISED, *(_category_routes(qbt) or ()))
+    settings = (_setting_behind(qbt, c) for c in routes)
+    return tuple(_route_name(s) for s in dict.fromkeys(s for s in settings if s is not None))
 
 
 def _note_action_routes(finding: Finding, qbt: QbtInstance) -> Finding:
