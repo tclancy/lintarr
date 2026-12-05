@@ -1,6 +1,13 @@
 # CONTINUATION — lintarr
 
-**Last updated:** 2026-11-21 (UTC)
+**Last updated:** 2026-12-05 (UTC)
+**State:** `IN PROGRESS:` lintarr#61's last slice on
+`claude/61-queue-liveness-action-route-ignores-per-1796504443` — a `Default`
+subcategory inherits its **parent** category's `share_limit_action`, measured
+on the pinned 5.2.3 image and now followed by `effective_action`. #60-#68 are
+merged. `orphan-inevitability` (#58) and `hardlink-futility` (#57) are merged
+and deployed; pluggable backends (#56, homelab#692) likewise, and the nightly
+alert is armed.
 **State:** `orphan-inevitability` is merged (lintarr#58, main 4623438) and
 #70's 3.14.10 test fix is merged (#71, main 6c436c3).
 `hardlink-futility` is merged (lintarr#57) and deployed; its first homelab run
@@ -322,6 +329,61 @@ and the nightly alert is armed.
   `queue_liveness.check` cannot reach — it takes a bare `QbtInstance`, not a
   `ClientInstance`. Parent-category fallback is still unread, the same known
   limit `orphan-inevitability` carries.
+
+## #61, last slice: a `Default` subcategory inherits its parent's action
+
+- **What was still open:** the #61 section above closes with "parent-category
+  fallback is still unread". It is read now, and it was **measured first**
+  rather than taken from the source note:
+  `docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md`,
+  `tools/probe_qbt_subcategories.py`, the pinned 5.2.3 image.
+- **What the client does:** a subcategory set to `Default` takes its **nearest
+  named ancestor's** action, not the global's. `tv/anime` super-seeded beside a
+  global Stop; `tv/anime/kids` reached `tv` through a `Default` `tv/anime`;
+  `tv/own/deep` was stopped by `tv/own` rather than super-seeded by `tv` above
+  it; `music` and `orphan/x` (whose parent was never written, and which
+  qBittorrent materialised as `Default`) took the global. **No preference
+  gates it** — 5.2.3 publishes no subcategory flag over the API at all, so
+  `effective_action` has nothing to read before following a parent.
+- **Where the bug actually bit, and where it did not.** `effective_action` is
+  shared, and `orphan-inevitability` reads it for the **one** category an arr
+  files into — no disjunction to cover for a wrong answer, so the action it
+  resolves *is* the verdict. Both directions were live there: an arr filing
+  into `tv/anime` under a super-seeding `tv` was a **false PASS**, and one
+  filing into `movies/4k` under a Stop `movies` beside a super-seeding global
+  was a **false FAIL**. Both are pinned in
+  `tests/clients/test_orphan_inevitability.py` and both are red on
+  `origin/main`.
+- **`queue-liveness`'s ACTION verdict cannot move, and that is provable.** Its
+  premise is a disjunction over *every* category in the map, and any ancestor
+  whose action is inherited is itself a category in that map — so the wedging
+  setting was already a route and already reached the same verdict. The named
+  routes cannot move either, for the same reason: the set of deciding settings
+  is unchanged. What changed inside the route is that each route now resolves
+  the action qBittorrent would really apply, instead of being accidentally
+  right, and that an unreadable level in a chain now reads unknown rather than
+  falling through to the global.
+- **One setting per sentence.** `_routes_that_free_no_slot` now keys on the
+  *deciding* setting (`_setting_behind`) and dedupes, so `tv` with a wedged
+  action and two deferring children is one name and not three — the children
+  are set to `Default` exactly as intended and are not the operator's to fix.
+  This also subsumes the old `_names_its_own_action` filter structurally rather
+  than as a special case.
+- **Pinned, then mutated.** The unit side is a 16-row `(global, parent, child)`
+  table written out literally, plus the depth, deferring-level, absent-parent
+  and unreadable-level cases; five of those rows are red on `origin/main`. The
+  container side is 20 further items (36 in the file, 143 s). The pin was
+  mutation-checked: claiming the global decides `movies/4k` fails exactly that
+  row on `stoppedUP != stalledUP`, and only under the super-seeding global —
+  which is why the measurement runs both globals.
+- **Left open on purpose:** a category's *limits* still come off a flat map.
+  Whether `categoryRatioLimit()` and its siblings recurse on the parent the way
+  the action does is unmeasured, so a subcategory deferring a limit at `-2` to
+  a parent that sets one still reads as deferring to the global. Same shape,
+  different arm, and it needs its own container round. The other open item is
+  unchanged: a global action that frees no slot still FAILs the whole client
+  even when every category in use overrides it, because nothing lintarr reads
+  proves no torrent is uncategorised.
 
 ## #70: the deep-JSON test no longer raises on 3.14.10
 

@@ -520,3 +520,64 @@ def test_stop_with_arr_removal_keeps_the_stop_line_when_a_limit_does_fire():
     assert finding.detail == (
         "sonarr[tv]: qBittorrent stops at the limit and the arr removes completed downloads"
     )
+
+
+# --- a `Default` subcategory inherits its parent's action (lintarr#61) -------
+#
+# `categoryShareLimitAction()` recurses on the parent category name, so a
+# subcategory set to `Default` takes the category above it and not the global.
+# This check reads ONE category per arr — the one that arr files into — so
+# there is no disjunction over routes to cover for a wrong answer here: the
+# action it resolves is the verdict. Measured on the pinned 5.2.3 image,
+# docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md.
+
+
+def _subcategory(parent: str, child: str, action: str) -> dict[str, dict[str, object]]:
+    """A subcategory of *parent* named `parent/child`, with its own `action`."""
+    name = f"{parent}/{child}"
+    return {
+        name: dict(QBT_CATEGORIES[parent], name=name, savePath=f"/data/torrents/{name}")
+        | {"share_limit_action": action}
+    }
+
+
+def test_an_arr_filing_into_a_super_seeding_parents_subcategory_fails():
+    """The false PASS: a draining global, a super-seeding `tv`, a `Default` child.
+
+    Sonarr files into `tv/anime`, which names no action of its own, so
+    qBittorrent asks `tv` and super seeds. Nothing is ever reclaimed. Reading
+    the category map flat answered `Stop` from the global here, and a Stop the
+    arr recognises is a PASS — a clean bill of health on a stack that orphans
+    every file it finishes.
+    """
+    qbt = _qbt(
+        {"tv": {"share_limit_action": "EnableSuperSeeding"}}
+        | _subcategory("tv", "anime", "Default"),
+        max_ratio_act=0,
+    )
+    finding = check(qbt, (_arr(remove_completed=True, category="tv/anime"),))
+    assert finding.outcome is Outcome.FAIL
+    assert finding.conflict == NOTHING_RECLAIMS
+    assert finding.detail == (
+        "sonarr[tv] (category tv/anime): a limit can fire; "
+        "action is EnableSuperSeeding, which removes nothing"
+    )
+
+
+def test_an_arr_filing_into_a_stopping_parents_subcategory_passes():
+    """The mirror, and the false FAIL: a super-seeding global the parent overrides.
+
+    `movies` is set to Stop and `movies/4k` defers to it, so the torrents this
+    arr grabs are stopped at a limit it recognises and removed. Reading the
+    map flat answered `EnableSuperSeeding` from the global and FAILed a stack
+    that reclaims every file.
+    """
+    qbt = _qbt(
+        {"movies": {"share_limit_action": "Stop"}} | _subcategory("movies", "4k", "Default"),
+        max_ratio_act=2,
+    )
+    finding = check(qbt, (_arr("radarr", "movies", remove_completed=True, category="movies/4k"),))
+    assert finding.outcome is Outcome.PASS
+    assert finding.detail == (
+        "radarr[movies]: qBittorrent stops at the limit and the arr removes completed downloads"
+    )

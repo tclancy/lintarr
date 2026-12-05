@@ -65,7 +65,15 @@ key is information (inherit), and an absent inactive preference is a client
 with no third arm.
 
 ``effective_action`` is part of that import as of lintarr#61 and is
-re-exported here rather than defined here. It was the one piece of
+re-exported here rather than defined here. It walks a category's **parent
+chain**, measured 2026-12-05
+(``docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md``): a
+subcategory set to ``Default`` takes its nearest named ancestor's action and
+only a chain naming nothing anywhere reaches the global. The three *limits*
+below are still read from a flat map — whether ``categoryRatioLimit()`` and
+its siblings recurse the same way is unmeasured, so a subcategory deferring a
+limit at ``-2`` to a parent that sets one still reads as deferring to the
+global. That is the remaining slice of the same shape. It was the one piece of
 qBittorrent's side pointing the other way. This module imports
 ``queue_liveness``, so ``queue_liveness`` could not import it back, and its
 own ``ACTION`` route read the global ``max_ratio_act`` alone.

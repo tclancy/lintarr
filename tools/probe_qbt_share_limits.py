@@ -29,6 +29,7 @@ sys.path.insert(0, str(REPO))  # the harness lives under tests/, not in the pack
 
 from tests.conformance.categories import qbt_with_categories  # noqa: E402
 from tests.conformance.firing import (  # noqa: E402
+    FATE_BY_ACTION,
     FATE_BY_NAME,
     FATES,
     Fate,
@@ -41,9 +42,6 @@ from tests.conformance.image import QBT_IMAGE  # noqa: E402
 from tests.conformance.qbt import QbtHarness  # noqa: E402
 from tests.conformance.torrents import make_torrent  # noqa: E402
 from tests.conformance.watching import SHARE_LIMIT_TIMEOUT, add_settled  # noqa: E402
-
-#: The fate of each action, by the value `max_ratio_act` carries.
-FATE_BY_ACTION = {fate.action: fate for fate in FATES}
 
 #: One category per action, plus `Default` to show the redirect.
 CATEGORIES = {fate.name.lower(): fate.name for fate in FATES} | {"default": "Default"}

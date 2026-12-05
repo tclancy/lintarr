@@ -405,6 +405,10 @@ All checks passed!
 - **Parent categories are not followed.** `categoryShareLimitAction()`
   recurses through `parentCategoryName()`; `_category_body` reads a flat map.
   Same known limit `orphan-inevitability` carries, unchanged here.
+  *(Closed on 2026-12-05, after this walkthrough was recorded: the fallback is
+  measured in `docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md`
+  and `effective_action` now walks the chain. A category's limits are still
+  read flat.)*
 
 ## Re-running this
 
