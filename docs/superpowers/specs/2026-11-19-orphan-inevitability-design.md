@@ -233,8 +233,15 @@ in `save_paths`, `""` for blank). That rule is moved to a public helper in
 
 - **Indexer pinning.** An indexer's `downloadClientId` can pin it to another
   client. Every indexer of the arr is counted for every client.
-- **Parent categories.** qBittorrent falls back to a parent category's limits.
-  This check reads a flat map.
+- **Parent categories: the action is followed, the limits are not.** A
+  subcategory set to `Default` takes its nearest named ancestor's
+  `share_limit_action`, measured 2026-12-05
+  (`docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md`), and
+  `effective_action` walks that chain. A category's `ratio_limit`,
+  `seeding_time_limit` and `inactive_seeding_time_limit` are still read from a
+  flat map, so a subcategory deferring a limit at `-2` to a parent that sets
+  one reads as deferring to the global. Whether `categoryRatioLimit()` and its
+  siblings recurse the same way is unmeasured.
 - **Older arr builds** don't recognise qBittorrent 5's `stoppedUP` state, so the
   Stop path never reclaims there. That isn't modelled.
 - **Stacks relying on Cleanuparr** with a keep-files action FAIL honestly, until

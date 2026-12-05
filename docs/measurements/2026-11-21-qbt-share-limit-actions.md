@@ -144,10 +144,13 @@ receipt is in `docs/62-share-limit-actions.md`.
 
 - **One image.** Everything here is 5.2.3 (`tests/conformance/image.py`), the
   version homelab runs. The nightly is what notices a change.
-- **Parent categories.** qBittorrent falls back to a parent category's action
-  (`SessionImpl::categoryShareLimitAction` recurses on
-  `parentCategoryName`). Not measured, and the check reads a flat map — the
-  spec's existing "Parent categories" known limit.
+- **Parent categories: measured since, on 2026-12-05.** qBittorrent falls
+  back to a parent category's action
+  (`SessionImpl::categoryShareLimitAction` recurses on `parentCategoryName`),
+  which this round left unmeasured. It is measured — and followed by
+  `effective_action` — in
+  `docs/measurements/2026-12-05-qbt-subcategory-share-limit-action.md`. A
+  category's *limits* are still read flat.
 - **Ratio only.** The limit that fires in every case is the global ratio at 0.
   Seeding-time and inactive-seeding-time limits are not re-measured here; that
   a seeding-time limit fires the same way was measured on 2026-11-13.
