@@ -372,8 +372,12 @@ and the nightly alert is armed.
   category fallback; older arrs not knowing `stoppedUP`; Sonarr v5's
   season-pack ratio/goal toggle; Cleanuparr-reliant stacks FAIL until
   suppression exists. No size is reported (runtime state).
-- **Follow-ups:** `seed-goal-conflict` (informational). The share-limit
-  actions are now conformance-tested (lintarr#62, below).
+- **Follow-ups** live in the issue tracker, not in this file:
+  `gh issue list --repo tclancy/lintarr`. The #59-#68 batch filed 2026-11-19
+  has landed (#61's issue is still open, though its fix merged in
+  lintarr#74), and the share-limit actions are now conformance-tested
+  (lintarr#62, below). `seed-goal-conflict` (informational) is the one
+  roadmap check left, and has no issue yet.
 
 ## #62: the share-limit actions are measured, not assumed
 
