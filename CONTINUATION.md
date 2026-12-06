@@ -383,7 +383,59 @@ and the nightly alert is armed.
   different arm, and it needs its own container round. The other open item is
   unchanged: a global action that frees no slot still FAILs the whole client
   even when every category in use overrides it, because nothing lintarr reads
-  proves no torrent is uncategorised.
+  proves no torrent is uncategorised. **(2026-12-06: closed by #83 below — not
+  by proving it, but by declining to assert it. The verdict is a SKIP now.)**
+
+## #83: the global share-limit route needs evidence
+
+- **What was left over from #61:** the bullet directly above. A global
+  `share_limit_action` that frees no slot FAILed the whole client even where
+  every category the client carries overrides it to a releasing one, on the
+  reasoning that a torrent with no category always takes the global route.
+- **Why that reasoning is only half true.** It is sound about what *can* happen
+  and unproved about what does. An arr files into the category its download
+  client names; if every such category releases, the only torrents left on the
+  global route are ones nothing lintarr reads says exist.
+- **What it is NOT.** Not a PASS. The objection the issue was filed with stands:
+  nothing here can prove no torrent is uncategorised either — a hand-added
+  torrent, Cleanuparr, or any app that is not a collected arr lands with no
+  category, and lintarr reads no torrent list. So `_route_is_populated` answers
+  True or None and **never False**, `_all_of` can only turn a route's True into
+  None, and `_any_of` resolves None to False nowhere. The gate can cost a FAIL
+  a SKIP and can manufacture no clean bill of health;
+  `test_the_route_gate_never_resolves_the_action_premise_to_false` states that
+  generatively, with a two-row reachability control under it.
+- **What counts as evidence:** a category the client carries (qBittorrent keeps
+  only one somebody created, and a `Default` one counts for the *global*,
+  because that is the setting deciding for it); a category an arr files into,
+  including the post-import category it re-labels to and one the client does not
+  list yet; and, for the uncategorised route alone, an arr whose download client
+  names no category at all.
+- **The sentence does the work the verdict used to.** The SKIP names the same
+  setting the FAIL did and says which half is missing: "the global share-limit
+  action frees no slot, and no collected arr files into this client without a
+  category — lintarr reads no torrent list, so whether any torrent takes that
+  route could not be established". An unreadable category action on the same
+  stack keeps #61's generic sentence beside it rather than losing it.
+- **Measured end to end**, four scenarios over real HTTP against
+  `docs/83-stub-stack.py`: one verdict moves (FAIL -> SKIP), the same stack with
+  Sonarr's category field blank stays a FAIL, #61's super-seeding-category FAIL
+  is untouched, and the measured homelab shape PASSes as before — so nothing on
+  homelab changes. `docs/83-the-global-route-needs-evidence.md` is the
+  transcript; `docs/83-mutation-round.py` the nine-mutant round beside it.
+- **Shape:** `clients_that_are` and `is_this_client` now take the client's
+  *kind* instead of the `ClientInstance` it came off, since that and the save
+  paths are all they read — which is what let `queue_liveness.check` keep its
+  `QbtInstance` signature and this change stay off 190 call sites. `KIND` is
+  declared once in `collect.py`.
+- **Left open on purpose:** the torrent list is still unread. `GET
+  /api/v2/torrents/info` would settle the global route on the evidence an
+  operator would use, but it is a new collection surface and a
+  snapshot-in-time answer — a hand-add tomorrow wedges a client it would have
+  PASSed today — so this stops at SKIP. A failed arr contributes no routes, so
+  such a stack can SKIP where it would have FAILed; `queue-liveness` still
+  needs no `arr_dependent` entry, because a PASS rests on qBittorrent's own
+  actions alone.
 
 ## #70: the deep-JSON test no longer raises on 3.14.10
 
