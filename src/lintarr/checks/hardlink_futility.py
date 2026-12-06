@@ -207,7 +207,7 @@ def _arr_verdicts(
 ) -> tuple[list[Verdict], bool]:
     """One arr's verdicts, and whether it (or, unreadably, may) send downloads to this client."""
     label = arr_label(arr)
-    clients = clients_that_are(arr, instance, save_paths)
+    clients = clients_that_are(arr, instance.kind, save_paths)
     if clients == ():
         return [], False
     if _hardlinks(arr) is False:

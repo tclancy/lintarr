@@ -94,9 +94,12 @@ against a live client:
 """
 
 from collections.abc import Callable, Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
+from lintarr.checks.arr_clients import clients_that_are, mapping_of
+from lintarr.clients.qbittorrent.collect import KIND
+from lintarr.clients.qbittorrent.save_paths import save_paths
 from lintarr.facts import Fact, Unknown, is_known
 from lintarr.invariants.combinator import conflict_if, premise
 from lintarr.models import ArrInstance, IndexerFacts, QbtInstance
@@ -151,6 +154,18 @@ NEEDS: tuple[str, ...] = (
     "arr.indexer_protocol",
     "arr.indexer_enabled",
     "arr.indexer_seed_criteria",
+    # Which category an arr's download client files into on this client, and so
+    # which of this client's share-limit routes are known to carry torrents at
+    # all (lintarr#83). Load-bearing in one direction only: it can weaken an
+    # `ACTION` FAIL to a SKIP, never strengthen a PASS, so its pair in
+    # tests/test_needs_are_load_bearing.py is a FAIL/SKIP one.
+    #
+    # The three preferences `save_paths` reads to match an arr's download client
+    # to this instance are deliberately NOT declared, on the same rule as
+    # `qbt.max_inactive_seeding_time_enabled` above: `is_this_client` resolves
+    # the unread case on purpose — any enabled download client of this kind may
+    # be this one — so a need would be a lie about undecidability.
+    "arr.download_client_category",
 )
 
 #: The only value meaning "no limit". Every other value binds, including ``0``
@@ -630,7 +645,116 @@ def _category_routes(qbt: QbtInstance) -> tuple[str, ...] | None:
     return tuple(name for name in categories if isinstance(name, str))
 
 
-def _action_frees_no_slot(qbt: QbtInstance) -> bool | None:
+#: The premise ``ACTION`` rests on, and the only one of its own. Named because
+#: two functions carry it: ``_action_conflict`` states it, and the SKIP note
+#: below has to recognise it among the premises a finding came back with.
+PREMISE_ACTION = "qbt.share_limit_action_frees_no_slot"
+
+
+@dataclass(frozen=True, slots=True)
+class _ArrRoutes:
+    """Which of this client's routes a collected arr is known to file into.
+
+    ``categories`` are the named ones — an arr's download-client category and
+    the post-import category it re-labels to, which is a route of its own
+    because the torrent seeds under it and holds its slot there.
+    ``uncategorised`` is whether some arr sends downloads here with **no**
+    category at all, which is the only evidence a *configuration* can give that
+    the global route carries torrents (lintarr#83).
+    """
+
+    categories: frozenset[str]
+    uncategorised: bool
+
+
+def _arr_routes(qbt: QbtInstance, arrs: tuple[ArrInstance, ...]) -> _ArrRoutes:
+    """Every route a collected arr files into on this client.
+
+    Matched with the shared ``clients_that_are``, so "which of this arr's
+    download clients is this client" is answered the same way as in
+    ``orphan-inevitability`` and ``hardlink-futility`` rather than a third way
+    here. ``save_paths`` is the qBittorrent backend's own neutral fact, taken
+    from the same function the collector publishes it with: ``check`` is handed
+    a bare ``QbtInstance``, and deriving the fact beats a second signature for
+    every caller of it.
+
+    Evidence only. An arr that could not be read, or whose download clients
+    could not be, contributes nothing — and *nothing* here means **unknown**
+    rather than "that route is empty" (see ``_route_is_populated``). That
+    asymmetry is what makes this gate unable to invent a PASS.
+
+    A non-string category is skipped rather than walked: ``is_well_formed``
+    type-checks ``category`` but not ``imported_category``, and ``_ancestors``
+    would raise on one that is not a string.
+    """
+    paths = mapping_of(save_paths(qbt))
+    categories: set[str] = set()
+    uncategorised = False
+    for arr in arrs:
+        clients = clients_that_are(arr, KIND, paths)
+        if isinstance(clients, str):
+            continue
+        for d in clients:
+            uncategorised = uncategorised or d.category == UNCATEGORISED
+            categories |= {c for c in (d.category, d.imported_category) if isinstance(c, str) and c}
+    return _ArrRoutes(frozenset(categories), uncategorised)
+
+
+def _route_is_populated(category: str, arr_routes: _ArrRoutes) -> bool | None:
+    """Whether torrents are known to take *category*'s route. Never ``False``.
+
+    A **named category** is evidence of itself. It exists because somebody
+    created it, and qBittorrent only keeps one that was configured — so a
+    category set to a non-releasing action is a hazard whoever set it can see
+    and fix, whether an arr files into it or not. An arr that files into one is
+    a second reading of the same answer, and is also how a category the client
+    does not list yet counts: it resolves to the global, which is the setting
+    that would decide for it.
+
+    **The global route is the one case a configuration cannot settle.** It is
+    the *absence* of a category, so no setting anywhere declares it and no
+    torrent list is read here that could. An arr whose download client carries
+    no category proves it; nothing disproves it — a hand-added torrent,
+    Cleanuparr, or any app that is not a collected arr lands uncategorised.
+    Hence ``None`` and not ``False``, which is the whole of lintarr#83: the
+    gate can turn a FAIL into a SKIP and can never turn one into a PASS,
+    because ``_any_of`` resolves ``None`` to False nowhere.
+    """
+    if category != UNCATEGORISED:
+        return True
+    return True if arr_routes.uncategorised else None
+
+
+def _frees_no_slot_on_a_populated_route(
+    qbt: QbtInstance, category: str, arr_routes: _ArrRoutes
+) -> bool | None:
+    """True when torrents are known to sit on *category*'s route and keep their slot.
+
+    Both halves of the wedge for one route: the action frees no slot, and
+    something takes the route. Three-valued AND, so a route that drains is
+    settled False however unknowable its population — which is what keeps this
+    gate off every stack whose actions all release.
+    """
+    return _all_of((_frees_no_slot_in(qbt, category), _route_is_populated(category, arr_routes)))
+
+
+def _every_route(qbt: QbtInstance, arr_routes: _ArrRoutes) -> tuple[str, ...] | None:
+    """Every route a torrent on this client can be filed under, or ``None`` if unreadable.
+
+    The global route, then the client's own categories in the map's order, then
+    any category an arr files into that the map does not carry — sorted, so one
+    unordered set cannot reorder the finding's sentence between runs. A
+    category absent from the map resolves to the global and collapses into its
+    name; it is here so that an arr filing into one still *proves* the global
+    route carries torrents.
+    """
+    named = _category_routes(qbt)
+    if named is None:
+        return None
+    return tuple(dict.fromkeys((UNCATEGORISED, *named, *sorted(arr_routes.categories))))
+
+
+def _action_frees_no_slot(qbt: QbtInstance, arr_routes: _ArrRoutes) -> bool | None:
     """True when some route a torrent can take leaves it running at the limit.
 
     ``max_ratio_act`` is misleadingly named: it is the **global** action for all
@@ -654,26 +778,32 @@ def _action_frees_no_slot(qbt: QbtInstance) -> bool | None:
     route drains — and reading the global alone PASSed it.
 
     The routes are the global one (``UNCATEGORISED``, which is also what every
-    ``Default`` and every absent category resolves to) and each named category.
-    The global route is **not** conditional on a category deferring to it: a
-    torrent with no category always takes it, so it is always available. That
-    is why the mirror case — a global ``EnableSuperSeeding`` beside a category
-    set to ``Stop`` — stays a FAIL. It is a FAIL about uncategorised torrents
-    rather than about that category, which is a different sentence and not a
-    different verdict, so ``_note_action_routes`` says which route it is.
-    Narrowing it further wants the arr-side fact of which categories are
-    actually in use, which this route does not read; see lintarr#61.
+    ``Default`` and every absent category resolves to), each named category, and
+    each category a collected arr files into.
+
+    **A route only counts once something is known to be on it** (lintarr#83).
+    The mirror case — a global ``EnableSuperSeeding`` beside a category set to
+    ``Stop`` — used to FAIL whatever the categories said, on the reasoning that
+    a torrent with no category always takes the global route. That reasoning is
+    sound about what *can* happen and unproved about what does: an arr files
+    into the category its download client names, and if every such category
+    releases, the only torrents left on the global route are ones nothing here
+    reads about. So the verdict is now a SKIP on that stack rather than a FAIL,
+    and ``_note_unproved_global_route`` says why. It is **not** a PASS: nothing
+    disproves an uncategorised torrent either, and ``_route_is_populated``
+    returns ``None`` rather than ``False`` so that no gated route can ever
+    resolve this premise to False.
 
     Three-valued throughout: one route that frees nothing settles the premise
     however unreadable its neighbours are, which keeps every verdict the global
-    alone already proved.
+    alone already proved *and* was reached with evidence.
     """
-    routes = _category_routes(qbt)
+    routes = _every_route(qbt, arr_routes)
     if routes is None:
         # Which categories exist is unknown, so one of them may free nothing —
         # unless the global route has already settled it.
-        return _any_of((_frees_no_slot_in(qbt, UNCATEGORISED), None))
-    return _any_of(_frees_no_slot_in(qbt, c) for c in (UNCATEGORISED, *routes))
+        return _any_of((_frees_no_slot_on_a_populated_route(qbt, UNCATEGORISED, arr_routes), None))
+    return _any_of(_frees_no_slot_on_a_populated_route(qbt, c, arr_routes) for c in routes)
 
 
 def _blocks_a_first_start(limit: Fact[int]) -> bool | None:
@@ -1216,6 +1346,11 @@ OVERRIDE_SEED_TIME = "indexer-overrides-the-seed-time-limit"
 #: carries its own `share_limit_action`, which overrides the global for its own
 #: torrents. The premise is still one boolean — some route frees nothing — and
 #: the finding's detail names which. See `_action_frees_no_slot`.
+#:
+#: Per route a torrent is *known to take* since lintarr#83. A route no
+#: configuration anywhere puts a torrent on cannot prove a wedge, and the only
+#: such route is the uncategorised one: see `_route_is_populated`, and
+#: `_note_unproved_global_route` for what the resulting SKIP says.
 ACTION = "share-limit-action-frees-no-slot"
 
 #: Every conflict this invariant can report, in no particular order. Published
@@ -1415,7 +1550,7 @@ def _override_seed_time_conflict(
     )
 
 
-def _action_conflict(qbt: QbtInstance, queueing: Premise) -> Finding:
+def _action_conflict(qbt: QbtInstance, arrs: tuple[ArrInstance, ...], queueing: Premise) -> Finding:
     """Every limit on the stack is decorative, because reaching one frees nothing.
 
     The inverse of the four routes above, and the one route here that can FAIL a
@@ -1431,9 +1566,11 @@ def _action_conflict(qbt: QbtInstance, queueing: Premise) -> Finding:
     stack whose global ratio limit is on and reached — which is exactly this
     route's case.
 
-    It takes no ``arrs`` and reads no seed criteria for the same reason, which is
-    why ``ACTION`` is absent from ``SEED_CRITERIA_CONFLICTS``: an indexer's goals
-    cannot rescue a stack where reaching a goal is what fails.
+    It reads no seed criteria for the same reason, which is why ``ACTION`` is
+    absent from ``SEED_CRITERIA_CONFLICTS``: an indexer's goals cannot rescue a
+    stack where reaching a goal is what fails. It does take ``arrs`` since
+    lintarr#83, for the one arr-side fact that is not a seed criterion — which
+    categories an arr files into here, and whether any of them is none at all.
 
     Ordered **last** in ``check``, so no stack that already FAILed changes which
     conflict it reports; the only new verdicts are on stacks every other route
@@ -1444,14 +1581,15 @@ def _action_conflict(qbt: QbtInstance, queueing: Premise) -> Finding:
     frees no slot" is true of a *set* of torrents, and which set it is decides
     which setting an operator goes and changes.
     """
+    arr_routes = _arr_routes(qbt, arrs)
     finding = conflict_if(
         INVARIANT_ID,
         f"qbittorrent[{qbt.name}]",
         *_slot_premises(qbt, queueing),
-        premise("qbt.share_limit_action_frees_no_slot", _action_frees_no_slot(qbt)),
+        premise(PREMISE_ACTION, _action_frees_no_slot(qbt, arr_routes)),
         conflict=ACTION,
     )
-    return _note_action_routes(finding, qbt)
+    return _note_action_routes(finding, qbt, arr_routes)
 
 
 #: How each route is named in an ``ACTION`` finding. The global route covers
@@ -1465,7 +1603,7 @@ def _route_name(category: str) -> str:
     return _GLOBAL_ROUTE_NAME if category == UNCATEGORISED else f"category {category}"
 
 
-def _setting_behind(qbt: QbtInstance, category: str) -> str | None:
+def _setting_behind(qbt: QbtInstance, category: str, arr_routes: _ArrRoutes) -> str | None:
     """The setting to go and change for *category*, when its torrents keep their slot.
 
     ``UNCATEGORISED`` for the global, a category name for a category's own
@@ -1474,14 +1612,19 @@ def _setting_behind(qbt: QbtInstance, category: str) -> str | None:
     the **settled-True-only** filter: a route nobody could read did not
     contribute to the FAIL — ``_any_of`` reached True without it — so naming it
     would send an operator to a category that may be configured correctly.
+
+    Since lintarr#83 the filter is the *gated* state, so a route nobody is
+    known to be on is not named either, for the same reason: it did not prove
+    the FAIL. The global route on a stack whose categories all release is the
+    only such route, and it gets its own sentence on the SKIP it now produces.
     """
-    if _frees_no_slot_in(qbt, category) is not True:
+    if _frees_no_slot_on_a_populated_route(qbt, category, arr_routes) is not True:
         return None
     decided = _decide_action(qbt, category)
     return None if decided is None else decided[0]
 
 
-def _routes_that_free_no_slot(qbt: QbtInstance) -> tuple[str, ...]:
+def _routes_that_free_no_slot(qbt: QbtInstance, arr_routes: _ArrRoutes) -> tuple[str, ...]:
     """Name every setting that leaves some route's torrents running, each once.
 
     Keyed on the **deciding** setting rather than on the route, which collapses
@@ -1500,20 +1643,80 @@ def _routes_that_free_no_slot(qbt: QbtInstance) -> tuple[str, ...]:
     The global comes first and the categories follow in the map's own order, so
     the sentence reads the way it did before subcategories were followed.
     """
-    routes = (UNCATEGORISED, *(_category_routes(qbt) or ()))
-    settings = (_setting_behind(qbt, c) for c in routes)
+    routes = _every_route(qbt, arr_routes) or (UNCATEGORISED,)
+    settings = (_setting_behind(qbt, c, arr_routes) for c in routes)
     return tuple(_route_name(s) for s in dict.fromkeys(s for s in settings if s is not None))
 
 
-def _note_action_routes(finding: Finding, qbt: QbtInstance) -> Finding:
+#: Said on an ``ACTION`` SKIP that the global route alone left unsettled. The
+#: FAIL this replaces named a setting; so does this, because the remedy is the
+#: same one — set the global action to Stop, Remove or Remove-with-content and
+#: the question stops mattering. What it does not do is call the stack healthy.
+_NO_TORRENT_KNOWN_TO_BE_UNCATEGORISED = (
+    "the global share-limit action frees no slot, and no collected arr files into this client "
+    "without a category — lintarr reads no torrent list, so whether any torrent takes that "
+    "route could not be established"
+)
+
+
+def _a_route_could_not_be_read(qbt: QbtInstance, arr_routes: _ArrRoutes) -> bool:
+    """Whether some route's own action is what this stack could not settle.
+
+    Separates lintarr#83's gap from lintarr#61's: an unreadable category action
+    is a second reason the premise can come back unknown, and the two want
+    different sentences. Only one of them is news — ``conflict_if``'s own
+    "required inputs could not be read" already covers the unreadable half —
+    so this decides whether that sentence is replaced or added to.
+    """
+    routes = _every_route(qbt, arr_routes)
+    if routes is None:
+        return True
+    return any(_frees_no_slot_in(qbt, c) is None for c in routes)
+
+
+def _note_unproved_global_route(
+    finding: Finding, qbt: QbtInstance, arr_routes: _ArrRoutes
+) -> Finding:
+    """Say so when the global route is what the SKIP could not settle (lintarr#83).
+
+    Fenced twice, because the wrong sentence on a SKIP is worse than none: the
+    finding has to be a SKIP *on this route's premise*, and the global action
+    has to have been read and read as freeing no slot. A global that releases
+    is not this stack, and one nobody could read is lintarr#61's sentence and
+    not this one.
+
+    There is deliberately no third fence on ``arr_routes.uncategorised``. An arr
+    that files without a category settles the global route to True, which
+    settles the premise to True by ``_any_of`` — so such a stack reaches a FAIL
+    and never arrives here at all.
+
+    It replaces ``conflict_if``'s generic sentence when nothing else was
+    unreadable — this is a sharper statement of the same thing, and the CLI
+    already prints the unknown premise above it — and is appended when a route's
+    own action could not be read either, because then both halves are true and
+    only one of them is this one.
+    """
+    if PREMISE_ACTION not in {p.label for p in finding.premises}:
+        return finding
+    if _frees_no_slot_in(qbt, UNCATEGORISED) is not True:
+        return finding
+    detail = _NO_TORRENT_KNOWN_TO_BE_UNCATEGORISED
+    if _a_route_could_not_be_read(qbt, arr_routes) and finding.detail:
+        detail = f"{finding.detail}; {detail}"
+    return replace(finding, detail=detail)
+
+
+def _note_action_routes(finding: Finding, qbt: QbtInstance, arr_routes: _ArrRoutes) -> Finding:
     """Say which torrents keep their slot, on an ``ACTION`` FAIL.
 
-    FAIL only. A SKIP already says it could not read what it needed, and no
-    route is settled True on a PASS, so there is nothing to name on either.
+    FAIL, or the one SKIP that has something to add: no route is settled True
+    on a PASS, so there is nothing to name there.
     """
+    if finding.outcome is Outcome.SKIP:
+        return _note_unproved_global_route(finding, qbt, arr_routes)
     if finding.outcome is not Outcome.FAIL:
         return finding
-    names = _routes_that_free_no_slot(qbt)
+    names = _routes_that_free_no_slot(qbt, arr_routes)
     if not names:
         return finding
     return replace(finding, detail=f"the share-limit action frees no slot for {', '.join(names)}")
@@ -1679,6 +1882,6 @@ def check(qbt: QbtInstance, arrs: tuple[ArrInstance, ...]) -> Finding:
         _override_both_conflict(qbt, arrs, queueing),
         _override_ratio_conflict(qbt, arrs, queueing),
         _override_seed_time_conflict(qbt, arrs, queueing),
-        _action_conflict(qbt, queueing),
+        _action_conflict(qbt, arrs, queueing),
     )
     return _note_unreadable_seed_criteria(_worst_of(routes, arrs), arrs)
