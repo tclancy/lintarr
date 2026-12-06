@@ -23,7 +23,13 @@ from hypothesis import HealthCheck, find, given, settings
 from hypothesis import strategies as st
 
 from lintarr.clients.qbittorrent import queue_liveness
-from lintarr.clients.qbittorrent.queue_liveness import NEEDS, check
+from lintarr.clients.qbittorrent.queue_liveness import (
+    NEEDS,
+    _action_frees_no_slot,
+    _arr_routes,
+    _ArrRoutes,
+    check,
+)
 from lintarr.clients.qbittorrent.share_limits import ACTION_BY_NAME
 from lintarr.collect.http import ErrorKind
 from lintarr.facts import Known, Unknown
@@ -32,7 +38,7 @@ from lintarr.outcomes import Finding, Outcome
 from lintarr.run import run_checks
 from tests.fixtures.clients import as_client
 from tests.fixtures.homelab import qbt_with, repaired_qbt, wedged_qbt
-from tests.invariants.test_queue_liveness import NO_GOALS, WITH_GOALS
+from tests.invariants.test_queue_liveness import NO_GOALS, UNCATEGORISED_NO_GOALS, WITH_GOALS
 from tests.invariants.test_share_limit_override import (
     OVERRIDES_BOTH,
     OVERRIDES_RATIO,
@@ -539,3 +545,56 @@ def test_the_error_strategy_draws_every_kind_the_alias_admits():
 
     draw()
     assert drawn == frozenset(ERROR_KINDS), f"kinds never drawn: {frozenset(ERROR_KINDS) - drawn}"
+
+
+# ---------------------------------------------------------------------------
+# Property 5 — lintarr#83's route gate can cost a FAIL a SKIP and nothing else.
+# ---------------------------------------------------------------------------
+
+#: Every route populated, which is the predicate's pre-lintarr#83 reading.
+#: The uncategorised route is the only one the gate can leave unproved, so one
+#: arr filing without a category turns the gate off entirely — which is what
+#: makes this a usable oracle rather than a copy of the implementation.
+_EVERY_ROUTE_POPULATED = _ArrRoutes(categories=frozenset(), uncategorised=True)
+
+
+@_SETTINGS
+@given(qbt_instances(), st.lists(ARR_INSTANCES, max_size=2).map(tuple))
+def test_the_route_gate_never_resolves_the_action_premise_to_false(qbt, arrs):
+    """The guarantee lintarr#83 was taken on, over every shape the strategies draw.
+
+    Reading an arr's download-client categories could in principle *clear* the
+    ACTION route — "no arr files there, so nothing wedges" — and that would buy
+    a PASS on a stack a hand-added torrent still wedges, which is the objection
+    the issue was filed with. It cannot: ``_route_is_populated`` answers True or
+    None and never False, so ``_all_of`` can only turn a route's True into None,
+    and ``_any_of`` resolves None to False nowhere.
+
+    So the gate is one-directional: a FAIL may become a SKIP, and nothing can
+    become a PASS that was not one already.
+    """
+    gated = _action_frees_no_slot(qbt, _arr_routes(qbt, arrs))
+    ungated = _action_frees_no_slot(qbt, _EVERY_ROUTE_POPULATED)
+    if gated is False:
+        assert ungated is False, "the gate cleared a route the pre-#83 predicate wedged"
+
+
+@pytest.mark.parametrize(
+    ("arrs", "gated", "ungated"),
+    [
+        (NO_GOALS, None, True),
+        (UNCATEGORISED_NO_GOALS, True, True),
+    ],
+    ids=["arr-files-into-tv", "arr-files-uncategorised"],
+)
+def test_the_gate_is_reachable_in_both_directions(arrs, gated, ungated):
+    """Reachability control: the property above is vacuous on a gate that never fires.
+
+    ``if gated is False`` holds for every example in which the gate never
+    withheld anything, so the two rows here state that the withholding happens
+    at all — the first is the issue's own stack, where the global action frees
+    no slot and only the gate stands between it and a FAIL.
+    """
+    qbt = qbt_with(**SLOTS, max_ratio_act=2, categories={"tv": {"share_limit_action": "Stop"}})
+    assert _action_frees_no_slot(qbt, _arr_routes(qbt, arrs)) is gated
+    assert _action_frees_no_slot(qbt, _EVERY_ROUTE_POPULATED) is ungated

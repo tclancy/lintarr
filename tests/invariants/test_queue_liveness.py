@@ -5,6 +5,7 @@ repaired configuration, the per-indexer escape hatch, and the two ways a
 configuration can be undecidable rather than healthy.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -74,8 +75,18 @@ def _wrap(value):
     return value if isinstance(value, (Known, Unknown)) else _fact(value)
 
 
-def _arrs(*indexers):
-    return (arr_with(homelab_arr(name="main"), indexers=indexers),)
+#: What the measured homelab sonarr files into on this client. Named because
+#: lintarr#83 made it load-bearing: an arr's download-client category is the
+#: evidence that torrents are on one of qBittorrent's share-limit routes, and
+#: ``""`` — a download client whose category field is blank — is the only
+#: evidence there can be for the uncategorised one.
+FILES_INTO = "tv"
+
+
+def _arrs(*indexers, files_into=FILES_INTO):
+    arr = homelab_arr(name="main")
+    clients = tuple(replace(d, category=files_into) for d in arr.download_clients.value)
+    return (arr_with(arr, indexers=indexers, download_clients=clients),)
 
 
 _NO_RATIO = Unknown("field-absent", "seed_ratio")
@@ -87,6 +98,12 @@ NO_GOALS = _arrs(_indexer(seed_ratio=_NO_RATIO))
 WITH_GOALS = _arrs(_indexer(seed_ratio=_fact(2.0)))
 WITH_SEED_TIME_ONLY = _arrs(_indexer(seed_ratio=_NO_RATIO, seed_time=_fact(2880)))
 USENET_NO_GOALS = _arrs(_indexer(seed_ratio=_NO_RATIO, protocol="usenet"))
+
+# The same arr with its download client's category left blank, which is what a
+# Sonarr that files into qBittorrent's default location reports. Differs from
+# NO_GOALS in that one field, and it is the configuration that proves a torrent
+# takes the global share-limit route (lintarr#83).
+UNCATEGORISED_NO_GOALS = _arrs(_indexer(seed_ratio=_NO_RATIO), files_into="")
 DISABLED_NO_GOALS = _arrs(_indexer(seed_ratio=_NO_RATIO, enabled=False))
 
 # An arr that answered, whose one goal-less indexer we cannot classify. The

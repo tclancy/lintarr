@@ -14,6 +14,7 @@ from tests.fixtures.homelab import qbt_with
 from tests.invariants.test_queue_liveness import (
     DISABLED_NO_GOALS,
     NO_GOALS,
+    UNCATEGORISED_NO_GOALS,
     USENET_NO_GOALS,
     WITH_GOALS,
 )
@@ -83,6 +84,11 @@ _TESTED_ELSEWHERE: frozenset[str] = frozenset(
         "arr.indexer_protocol",
         "arr.indexer_enabled",
         "arr.indexer_seed_criteria",
+        # `arr.download_client_category` is read only by ACTION, on the same
+        # healthy base `qbt.max_ratio_act` needs, and it varies an arr fixture
+        # rather than a qbt preference — so it fails both halves of the _PAIRS
+        # shape and gets its own test.
+        "arr.download_client_category",
     }
 )
 
@@ -188,3 +194,23 @@ def test_the_share_limit_action_need_changes_the_verdict():
     super_seeds = check(qbt_with(**base, max_ratio_act=2), NO_GOALS).outcome
     assert stops is Outcome.PASS, f"Stop should free the slot, got {stops}"
     assert super_seeds is Outcome.FAIL, f"EnableSuperSeeding frees nothing, got {super_seeds}"
+
+
+def test_the_download_client_category_need_changes_the_verdict():
+    """Which route an arr files into decides whether a wedge is proved or unread.
+
+    Global EnableSuperSeeding with category `tv` set to Stop. An arr that files
+    into `tv` leaves the global route's torrents hypothetical, so the honest
+    answer is SKIP; an arr whose download client names no category puts its own
+    downloads on that route, so the same stack is a proved FAIL (lintarr#83).
+
+    Both halves differ in exactly that one field of exactly one download
+    client, and neither is PASS — the gate can weaken a verdict and never
+    manufacture a clean bill of health.
+    """
+    base = {"max_active_torrents": 5, "dont_count_slow_torrents": False, "max_ratio_act": 2}
+    categories = {"categories": {"tv": {"share_limit_action": "Stop"}}}
+    unread = check(qbt_with(**base, **categories), NO_GOALS).outcome
+    proved = check(qbt_with(**base, **categories), UNCATEGORISED_NO_GOALS).outcome
+    assert unread is Outcome.SKIP, f"the global route is unread here, got {unread}"
+    assert proved is Outcome.FAIL, f"an arr files uncategorised here, got {proved}"

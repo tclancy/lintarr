@@ -220,7 +220,7 @@ def _pair_verdict(qbt: QbtInstance, arr: ArrInstance, d: ArrDownloadClient) -> V
 def _arr_verdicts(
     arr: ArrInstance, instance: ClientInstance, qbt: QbtInstance
 ) -> Iterator[Verdict]:
-    clients = clients_that_are(arr, instance, save_paths_of(instance))
+    clients = clients_that_are(arr, instance.kind, save_paths_of(instance))
     if isinstance(clients, str):
         yield Verdict(None, CONFLICTS, clients)
         return

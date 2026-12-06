@@ -27,6 +27,13 @@ from lintarr.models import QbtInstance
 
 AUTH_PATH = "/api/v2/auth/login"
 
+#: This backend's ``ClientInstance.kind``, and the lower-cased ``implementation``
+#: an arr reports for one of its download clients. Named here rather than
+#: written out at each use so the backend's registration, its collector and the
+#: checks that match an arr's download clients to it cannot drift apart
+#: (lintarr#83).
+KIND = "qbittorrent"
+
 # qBittorrent 5.2.4 answers a banned IP's login attempt with exactly:
 #   "Your IP address has been banned after too many failed authentication attempts."
 # Matched as a case-insensitive prefix rather than in full: the leading clause

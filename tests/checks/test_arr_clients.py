@@ -6,6 +6,7 @@ from lintarr.checks.arr_clients import (
     clients_that_are,
     is_this_client,
     is_well_formed,
+    mapping_of,
     save_paths_of,
     tuple_of,
 )
@@ -24,7 +25,7 @@ def _d(category="tv", host="gluetun", enabled=True, implementation="QBittorrent"
 
 def _match(clients, save_paths=_SAVE_PATHS):
     arr = arr_with(homelab_arr(), download_clients=clients)
-    return clients_that_are(arr, as_client(homelab_qbt()), save_paths)
+    return clients_that_are(arr, as_client(homelab_qbt()).kind, save_paths)
 
 
 def test_a_matching_client_is_returned():
@@ -56,7 +57,7 @@ def test_a_malformed_client_gives_a_reason():
 
 def test_an_unreadable_list_gives_a_reason():
     arr = arr_with(homelab_arr(), download_clients=_UNREAD)
-    result = clients_that_are(arr, as_client(homelab_qbt()), _SAVE_PATHS)
+    result = clients_that_are(arr, as_client(homelab_qbt()).kind, _SAVE_PATHS)
     assert result == "sonarr[tv]: its download clients could not be read"
 
 
@@ -66,6 +67,10 @@ def test_helpers_are_public():
     assert tuple_of(arr.root_folders, RootFolder) is not None
     assert tuple_of(arr.root_folders, str) is None
     assert save_paths_of(as_client(homelab_qbt())) is not None
+    assert mapping_of(as_client(homelab_qbt()).common.save_paths) == save_paths_of(
+        as_client(homelab_qbt())
+    )
+    assert mapping_of(_UNREAD) is None
     assert is_well_formed(_d())
-    assert is_this_client(_d(), as_client(homelab_qbt()), None)
+    assert is_this_client(_d(), as_client(homelab_qbt()).kind, None)
     assert NO_ARR_SENDS_HERE == "no collected arr sends downloads to this client"

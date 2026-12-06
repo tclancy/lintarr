@@ -45,14 +45,28 @@ from lintarr.clients.qbittorrent.queue_liveness import (
     ACTION,
     _action_frees_no_slot,
     _ancestors,
+    _arr_routes,
     check,
     effective_action,
 )
 from lintarr.facts import Unknown
+from lintarr.models import ArrDownloadClient
 from lintarr.outcomes import Outcome
 from tests.fixtures.homelab import qbt_with
-from tests.invariants.test_queue_liveness import NO_GOALS
+from tests.fixtures.homelab_paths import arr_with
+from tests.invariants.test_queue_liveness import NO_GOALS, UNCATEGORISED_NO_GOALS
 from tests.invariants.test_share_limit_override import SLOTS
+
+
+def _frees_no_slot(qbt, arrs=NO_GOALS):
+    """The route predicate, over the routes *arrs* are known to file into.
+
+    `_action_frees_no_slot` takes the arr-side routes rather than the arrs
+    themselves, because `_action_conflict` needs the same object twice — once
+    for the premise and once for the sentence it prints.
+    """
+    return _action_frees_no_slot(qbt, _arr_routes(qbt, arrs))
+
 
 #: Every value of `ShareLimitAction` from `sharelimits.h`, paired with whether it
 #: frees the slot. Written out rather than derived from `_RELEASING_ACTIONS`: a
@@ -202,63 +216,98 @@ def test_a_category_that_names_no_action_still_follows_the_global(act, frees_a_s
     )
 
 
-#: `(global action, category action) -> outcome`, written out in full. Both
-#: axes are the enum, the expectation is a literal, and nothing here is
-#: computed from `_RELEASING_ACTIONS` — the point is to state the cross-product
-#: rather than to re-run the implementation's `or` and agree with it.
+#: `(global action, category action) -> (verdict with a `tv` arr, verdict with
+#: an uncategorised one)`, written out in full. Both axes are the enum, both
+#: expectations are literals, and nothing here is computed from
+#: `_RELEASING_ACTIONS` — the point is to state the cross-product rather than
+#: to re-run the implementation's `or` and agree with it.
 #:
-#: Read the table as: FAIL unless BOTH routes free a slot. The global route is
-#: always present because a torrent with no category always takes it, so a
-#: non-releasing global is a FAIL whatever the categories say.
+#: Read the table as: FAIL unless both routes free a slot, **and** the route
+#: that frees none is one a torrent is known to be on (lintarr#83). The second
+#: column is the same stack with an arr whose download client names no
+#: category, which is the evidence that puts torrents on the global route — so
+#: it holds the pre-#83 verdict on every row, and the nine rows where the two
+#: columns differ are exactly what the gate cost.
 _MATRIX = {
     # global Stop — drains, so only the category can wedge it.
-    (0, "Stop"): Outcome.PASS,
-    (0, "Remove"): Outcome.PASS,
-    (0, "RemoveWithContent"): Outcome.PASS,
-    (0, "EnableSuperSeeding"): Outcome.FAIL,
+    (0, "Stop"): (Outcome.PASS, Outcome.PASS),
+    (0, "Remove"): (Outcome.PASS, Outcome.PASS),
+    (0, "RemoveWithContent"): (Outcome.PASS, Outcome.PASS),
+    (0, "EnableSuperSeeding"): (Outcome.FAIL, Outcome.FAIL),
     # global Remove — the same shape.
-    (1, "Stop"): Outcome.PASS,
-    (1, "Remove"): Outcome.PASS,
-    (1, "RemoveWithContent"): Outcome.PASS,
-    (1, "EnableSuperSeeding"): Outcome.FAIL,
+    (1, "Stop"): (Outcome.PASS, Outcome.PASS),
+    (1, "Remove"): (Outcome.PASS, Outcome.PASS),
+    (1, "RemoveWithContent"): (Outcome.PASS, Outcome.PASS),
+    (1, "EnableSuperSeeding"): (Outcome.FAIL, Outcome.FAIL),
     # global RemoveWithContent — the repaired homelab stack's own value.
-    (3, "Stop"): Outcome.PASS,
-    (3, "Remove"): Outcome.PASS,
-    (3, "RemoveWithContent"): Outcome.PASS,
-    (3, "EnableSuperSeeding"): Outcome.FAIL,
+    (3, "Stop"): (Outcome.PASS, Outcome.PASS),
+    (3, "Remove"): (Outcome.PASS, Outcome.PASS),
+    (3, "RemoveWithContent"): (Outcome.PASS, Outcome.PASS),
+    (3, "EnableSuperSeeding"): (Outcome.FAIL, Outcome.FAIL),
     # global EnableSuperSeeding — uncategorised torrents never release, so a
-    # releasing category cannot clear it. The FAIL is about a different set of
-    # torrents, which is what the finding's detail says.
-    (2, "Stop"): Outcome.FAIL,
-    (2, "Remove"): Outcome.FAIL,
-    (2, "RemoveWithContent"): Outcome.FAIL,
-    (2, "EnableSuperSeeding"): Outcome.FAIL,
+    # releasing category cannot clear it. With `tv` the only route an arr files
+    # into, whether any torrent is uncategorised is unread, so the wedge is
+    # unproved rather than disproved: SKIP, and FAIL as soon as an arr files
+    # without a category. The finding's detail says which it is either way.
+    (2, "Stop"): (Outcome.SKIP, Outcome.FAIL),
+    (2, "Remove"): (Outcome.SKIP, Outcome.FAIL),
+    (2, "RemoveWithContent"): (Outcome.SKIP, Outcome.FAIL),
+    (2, "EnableSuperSeeding"): (Outcome.FAIL, Outcome.FAIL),
     # global Default — matches no dispatch branch, so it behaves as above.
-    (-1, "Stop"): Outcome.FAIL,
-    (-1, "Remove"): Outcome.FAIL,
-    (-1, "RemoveWithContent"): Outcome.FAIL,
-    (-1, "EnableSuperSeeding"): Outcome.FAIL,
+    (-1, "Stop"): (Outcome.SKIP, Outcome.FAIL),
+    (-1, "Remove"): (Outcome.SKIP, Outcome.FAIL),
+    (-1, "RemoveWithContent"): (Outcome.SKIP, Outcome.FAIL),
+    (-1, "EnableSuperSeeding"): (Outcome.FAIL, Outcome.FAIL),
     # global 7 — a value a future release adds, likewise.
-    (7, "Stop"): Outcome.FAIL,
-    (7, "Remove"): Outcome.FAIL,
-    (7, "RemoveWithContent"): Outcome.FAIL,
-    (7, "EnableSuperSeeding"): Outcome.FAIL,
+    (7, "Stop"): (Outcome.SKIP, Outcome.FAIL),
+    (7, "Remove"): (Outcome.SKIP, Outcome.FAIL),
+    (7, "RemoveWithContent"): (Outcome.SKIP, Outcome.FAIL),
+    (7, "EnableSuperSeeding"): (Outcome.FAIL, Outcome.FAIL),
 }
 
 
 @pytest.mark.parametrize(("pair", "expected"), sorted(_MATRIX.items(), key=repr), ids=repr)
 def test_the_global_and_the_category_action_cross_product(pair, expected):
-    """Every (global, category) pair, stated rather than derived."""
+    """Every (global, category) pair, stated rather than derived.
+
+    The arr files into `tv`, so `tv` is the one route with a torrent known to
+    be on it and the global route's population is unread.
+    """
     act, name = pair
     finding = check(qbt_with(**SLOTS, max_ratio_act=act, **_tv(name)), NO_GOALS)
-    assert finding.outcome is expected, f"global {act} with category tv {name}"
-    if expected is Outcome.FAIL:
+    assert finding.outcome is expected[0], f"global {act} with category tv {name}"
+    if expected[0] is not Outcome.PASS:
         assert finding.conflict == ACTION
 
 
-def test_the_matrix_reaches_both_verdicts():
-    """Reachability control: a table of one outcome would prove nothing."""
-    assert set(_MATRIX.values()) == {Outcome.PASS, Outcome.FAIL}
+@pytest.mark.parametrize(("pair", "expected"), sorted(_MATRIX.items(), key=repr), ids=repr)
+def test_the_cross_product_is_unchanged_when_an_arr_files_uncategorised(pair, expected):
+    """The second column: every pre-lintarr#83 verdict, bought back by evidence.
+
+    One arr whose download client names no category is all it takes, and it is
+    the ordinary configuration for a stack that never set one. So the gate is
+    not a weaker check on stacks where the global route is used — it is the same
+    check, declining to assert the route is used where nothing says so.
+    """
+    act, name = pair
+    finding = check(qbt_with(**SLOTS, max_ratio_act=act, **_tv(name)), UNCATEGORISED_NO_GOALS)
+    assert finding.outcome is expected[1], f"global {act} with category tv {name}"
+    if expected[1] is Outcome.FAIL:
+        assert finding.conflict == ACTION
+
+
+def test_the_matrix_reaches_every_verdict():
+    """Reachability control: a table of one outcome would prove nothing.
+
+    Both columns are checked, because a table whose second column never
+    disagreed with the first would make the test above a copy of its neighbour.
+    """
+    assert {o for pair in _MATRIX.values() for o in pair} == {
+        Outcome.PASS,
+        Outcome.SKIP,
+        Outcome.FAIL,
+    }
+    assert [p for p, o in _MATRIX.items() if o[0] is not o[1]], "the two columns never differ"
 
 
 def test_a_super_seeding_category_wedges_a_stack_the_global_drains():
@@ -275,18 +324,60 @@ def test_a_super_seeding_category_wedges_a_stack_the_global_drains():
     assert finding.detail == "the share-limit action frees no slot for category tv"
 
 
-def test_a_stopping_category_does_not_clear_a_super_seeding_global():
-    """lintarr#61's second scenario, and the half that stays a FAIL.
+def test_a_stopping_category_leaves_a_super_seeding_global_unproved():
+    """lintarr#83, and the verdict it moved: FAIL to SKIP, never to PASS.
 
-    A torrent with no category takes the global route whatever the categories
-    say, so a global EnableSuperSeeding still wedges. What was wrong was the
-    sentence, not the verdict: the finding used to name no route at all, and an
-    operator who had set `tv` to Stop had nothing to tell them the FAIL was
-    about the torrents `tv` does not cover. Narrowing this further needs the
-    arr-side fact of which categories are actually in use, which this route
-    does not read.
+    Global EnableSuperSeeding with the one category the arr files into set to
+    Stop. A torrent with no category would still never release its slot — but
+    the arr puts its downloads in `tv`, and nothing lintarr reads says any
+    torrent is uncategorised, so the wedge is unproved. It is equally
+    undisproved: a hand-added torrent, Cleanuparr, or any app that is not a
+    collected arr lands uncategorised, which is why this is a SKIP and not the
+    clean bill of health lintarr#61 declined to give it.
+
+    The detail is the whole point of the verdict. It names the setting to
+    change, exactly as the FAIL did, and says which half is missing.
     """
     finding = check(qbt_with(**SLOTS, max_ratio_act=2, **_tv("Stop")), NO_GOALS)
+    assert finding.outcome is Outcome.SKIP
+    assert finding.conflict == ACTION
+    assert {p.label for p in finding.premises} == {"qbt.share_limit_action_frees_no_slot"}
+    assert finding.detail == (
+        "the global share-limit action frees no slot, and no collected arr files into this "
+        "client without a category — lintarr reads no torrent list, so whether any torrent "
+        "takes that route could not be established"
+    )
+
+
+def test_an_unreadable_category_keeps_its_own_sentence_beside_the_global_one():
+    """Two reasons the premise can be unknown, and the SKIP says both.
+
+    `films` is a category whose action nobody could read, so lintarr#61's
+    sentence is still owed; the global route is unproved for lintarr#83's
+    reason as well. Replacing the first with the second would hide a category
+    an operator has to go and look at.
+    """
+    categories = {
+        "categories": {"tv": {"share_limit_action": "Stop"}, "films": {"share_limit_action": 5}}
+    }
+    finding = check(qbt_with(**SLOTS, max_ratio_act=2, **categories), NO_GOALS)
+    assert finding.outcome is Outcome.SKIP
+    assert finding.detail == (
+        "required inputs could not be read; the global share-limit action frees no slot, "
+        "and no collected arr files into this client without a category — lintarr reads no "
+        "torrent list, so whether any torrent takes that route could not be established"
+    )
+
+
+def test_an_arr_that_files_uncategorised_proves_the_global_route():
+    """The same stack, with the one fact that settles it, and the FAIL is back.
+
+    A Sonarr download client whose category field is blank files into
+    qBittorrent's default location with no category — so its torrents take the
+    global route by configuration, and a global that frees no slot wedges the
+    client. The sentence is the one lintarr#61 wrote for this case.
+    """
+    finding = check(qbt_with(**SLOTS, max_ratio_act=2, **_tv("Stop")), UNCATEGORISED_NO_GOALS)
     assert finding.outcome is Outcome.FAIL
     assert finding.conflict == ACTION
     assert finding.detail == (
@@ -295,14 +386,94 @@ def test_a_stopping_category_does_not_clear_a_super_seeding_global():
     )
 
 
+def _files(category, imported="", clients=None):
+    """The homelab arr, filing through *category* and re-labelling to *imported*.
+
+    *clients* overrides the whole download-clients fact, for the case where it
+    could not be read at all.
+    """
+    d = ArrDownloadClient(
+        name="qBittorrent",
+        implementation="QBittorrent",
+        enabled=True,
+        host="gluetun",
+        category=category,
+        remove_completed=False,
+        imported_category=imported,
+    )
+    return (arr_with(NO_GOALS[0], download_clients=clients or (d,)),)
+
+
+def test_the_gate_reads_the_post_import_category_as_a_route_too():
+    """A re-labelled torrent seeds under the imported category and holds its slot there.
+
+    `tvImportedCategory` is a route of its own. The category it names is one
+    qBittorrent does not list — which is the shape where it has to be read,
+    since a category the client carries would count on its own — so it resolves
+    to the global, and a global that frees no slot wedges the torrents sitting
+    in it. Reading `category` alone leaves that same stack a SKIP, which the
+    second half asserts: the only thing varying between the two is whether the
+    arr re-labels.
+    """
+    categories = {"categories": {"tv": {"share_limit_action": "Stop"}}}
+    wedged = qbt_with(**SLOTS, max_ratio_act=2, **categories)
+    finding = check(wedged, _files("tv", imported="done"))
+    assert finding.outcome is Outcome.FAIL
+    assert finding.conflict == ACTION
+    assert finding.detail == (
+        "the share-limit action frees no slot for uncategorised torrents and "
+        "every category that defers to the global"
+    )
+    assert check(wedged, _files("tv")).outcome is Outcome.SKIP
+
+
+def test_an_arr_whose_download_clients_are_unreadable_is_not_evidence():
+    """A gap is a gap in both directions, and reading it as evidence is the easy slip.
+
+    The arr is there and its download clients are not readable, so which routes
+    it files into is unknown — including whether it files without a category.
+    Counting that as "yes, something is uncategorised" would turn every
+    unreadable arr into a FAIL on a stack nothing was read about, which is the
+    mirror of the false PASS this gate refuses.
+    """
+    categories = {"categories": {"tv": {"share_limit_action": "Stop"}}}
+    unreadable = _files("tv", clients=Unknown("insufficient-permission", "clients"))
+    finding = check(qbt_with(**SLOTS, max_ratio_act=2, **categories), unreadable)
+    assert finding.outcome is Outcome.SKIP
+    assert finding.conflict == ACTION
+    assert _frees_no_slot(qbt_with(**SLOTS, max_ratio_act=2, **categories), unreadable) is None
+
+
 def test_both_routes_are_named_when_both_free_no_slot():
-    """The detail is a list, not a first match: two settings need two changes."""
-    finding = check(qbt_with(**SLOTS, max_ratio_act=2, **_tv("EnableSuperSeeding")), NO_GOALS)
+    """The detail is a list, not a first match: two settings need two changes.
+
+    The arr files uncategorised here, so both routes are ones a torrent is
+    known to take and the FAIL rests on both (lintarr#83).
+    """
+    finding = check(
+        qbt_with(**SLOTS, max_ratio_act=2, **_tv("EnableSuperSeeding")), UNCATEGORISED_NO_GOALS
+    )
     assert finding.outcome is Outcome.FAIL
     assert finding.detail == (
         "the share-limit action frees no slot for uncategorised torrents and "
         "every category that defers to the global, category tv"
     )
+
+
+def test_a_route_nobody_is_known_to_be_on_is_not_named_on_a_FAIL():
+    """The naming filter is the gated state, not the raw one (lintarr#83).
+
+    Global EnableSuperSeeding beside a super-seeding `tv`, with the arr filing
+    into `tv`: the FAIL is proved by `tv` alone, and the global route is in the
+    same position it is in the SKIP above — it frees no slot, and nothing says
+    a torrent is on it. Naming it here would send an operator to a second
+    setting on evidence this run does not have, which is the same mistake
+    `_setting_behind`'s settled-True filter was written to avoid.
+    """
+    finding = check(qbt_with(**SLOTS, max_ratio_act=2, **_tv("EnableSuperSeeding")), NO_GOALS)
+    assert finding.outcome is Outcome.FAIL
+    assert finding.conflict == ACTION
+    assert finding.detail == "the share-limit action frees no slot for category tv"
 
 
 def test_only_the_categories_that_wedge_are_named():
@@ -356,6 +527,9 @@ def test_an_unreadable_category_action_skips_rather_than_assuming_it_releases():
         finding = check(qbt_with(**SLOTS, max_ratio_act=0, **_tv(junk)), NO_GOALS)
         assert finding.outcome is Outcome.SKIP, f"{junk!r} as a category action was coerced"
         assert "qbt.share_limit_action_frees_no_slot" in {p.label for p in finding.premises}
+        # And the sentence stays the general one: the global here *does* free a
+        # slot, so lintarr#83's note about the global route would be false.
+        assert finding.detail == "required inputs could not be read"
 
 
 def test_an_action_name_this_release_does_not_know_is_unknown_not_a_release():
@@ -407,11 +581,18 @@ def test_an_unreadable_category_map_leaves_the_action_premise_unknown(unreadable
     "no extra routes" survived the whole suite until this test existed.
 
     The second half is the one that must stay settled: a global that frees
-    nothing is a wedge however unreadable the map is, which is the pre-#61
-    verdict on every one of these shapes.
+    nothing is a wedge however unreadable the map is — once something is known
+    to be on the global route. That is the pre-#61 verdict with lintarr#83's
+    evidence added, and the arr that files uncategorised is what supplies it.
     """
-    assert _action_frees_no_slot(qbt_with(**SLOTS, max_ratio_act=0, categories=unreadable)) is None
-    assert _action_frees_no_slot(qbt_with(**SLOTS, max_ratio_act=2, categories=unreadable)) is True
+    assert _frees_no_slot(qbt_with(**SLOTS, max_ratio_act=0, categories=unreadable)) is None
+    assert _frees_no_slot(qbt_with(**SLOTS, max_ratio_act=2, categories=unreadable)) is None
+    assert (
+        _frees_no_slot(
+            qbt_with(**SLOTS, max_ratio_act=2, categories=unreadable), UNCATEGORISED_NO_GOALS
+        )
+        is True
+    )
 
 
 def test_an_unreadable_category_map_cannot_take_back_a_global_wedge():
@@ -419,14 +600,18 @@ def test_an_unreadable_category_map_cannot_take_back_a_global_wedge():
 
     Pins the one branch of `_action_frees_no_slot` that an unreadable map
     reaches, and keeps the pre-lintarr#61 verdict on it: the global route is
-    readable and settles the premise on its own.
+    readable and settles the premise on its own — given an arr that files
+    uncategorised, which is what lintarr#83 asks of every route before it
+    counts. Without that arr the same stack SKIPs, and the assertion below says
+    so rather than leaving the contrast to the reader.
     """
-    finding = check(
-        qbt_with(**SLOTS, max_ratio_act=2, categories=Unknown("field-absent", "categories")),
-        NO_GOALS,
-    )
+    unread = Unknown("field-absent", "categories")
+    finding = check(qbt_with(**SLOTS, max_ratio_act=2, categories=unread), UNCATEGORISED_NO_GOALS)
     assert finding.outcome is Outcome.FAIL
     assert finding.conflict == ACTION
+    assert check(qbt_with(**SLOTS, max_ratio_act=2, categories=unread), NO_GOALS).outcome is (
+        Outcome.SKIP
+    )
 
 
 def test_a_null_category_map_is_no_categories_for_the_action_route_too():
